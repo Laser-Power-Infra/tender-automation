@@ -1,4 +1,6 @@
-﻿import json
+﻿import ctypes
+import gc
+import json
 import logging
 
 from django.conf import settings
@@ -32,6 +34,16 @@ def on_message(ch, method, _properties, body: bytes) -> None:
     except Exception:
         logger.exception("Sync failed client_id=%s", client_id)
     ch.basic_ack(delivery_tag=method.delivery_tag)
+    _release_memory()
+
+
+def _release_memory() -> None:
+    """After a job: Python and the C allocator keep freed memory unless asked to hand it back to the system."""
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):  # not glibc (Windows, local runs)
+        pass
 
 
 class Command(BaseCommand):

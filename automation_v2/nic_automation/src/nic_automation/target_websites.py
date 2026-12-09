@@ -1,7 +1,7 @@
 website=[
 # "https://etender.up.nic.in",
-        #  "https://wbtenders.gov.in"
-         "https://jktenders.gov.in",
+         "https://wbtenders.gov.in",  # only the portal: the page routes (#/ActiveTenders, ...) are added at run time
+        #  "https://jktenders.gov.in",
          ]
 
 CATEGORY_CONFIG = {

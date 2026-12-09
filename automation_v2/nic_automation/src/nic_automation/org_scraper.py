@@ -4,8 +4,8 @@ Some tenders have no real title: the title is just their Tender Reference Number
 never finds them. This walks every organisation's tender list on a portal, picks those tenders and runs the
 same steps as the keyword flow (details page -> captcha -> zip -> unzip -> S3).
 
-Manual run (prints each tender's S3 links):
-  python -m nic_automation.org_scraper https://etender.up.nic.in
+Manual run (prints each tender's S3 links); `days` = older days to include besides today:
+  python -m nic_automation.org_scraper https://etender.up.nic.in [days]
 """
 import json
 import os
@@ -17,9 +17,10 @@ from urllib.parse import urljoin, urlparse
 from playwright.sync_api import sync_playwright
 
 from nic_automation.captcha_decoder import _model
-from nic_automation.scraper import (MAX_PAGES, NEXT_PAGE, ORGS_SEARCHED, _finish, _local, _problem, _use_v2_lib, log,
-                                    log_block, log_summary, progress, published_col, published_date,
-                                    published_window, tender_details, window_label)
+from nic_automation.scraper import (CHROMIUM_ARGS, MAX_PAGES, NEXT_PAGE, ORGS_SEARCHED, V2_CLICK, V2_NEXT, V2_TIMEOUT,
+                                    _finish, _local, _problem, _use_v2_lib, _v2_load_list, _v2_search, _v2_walk,
+                                    log, log_block, log_summary, progress, published_col,
+                                    published_date, published_window, tender_details, window_label)
 
 ORG_LINK = 'a[title="Tenders by Organisation"]'
 
@@ -67,6 +68,135 @@ def _untitled_rows(page, dates, name: str = "") -> list[dict]:
     return rows
 
 
+def _v2_org_tenders(page, rows, total, dates, seen, item) -> None:
+    """New-format portal, an organisation's tender list is open (`rows` = its first page): add its untitled
+    tenders e-Published in the window to item["tenders"]. The site gives title and ref. no. as two values."""
+    opening = []  # the tender being opened
+
+    def claim(r):
+        if (published_date(r["publishDate"]) not in dates or not is_untitled(r["tenderTitle"], r["tenderRefNo"])
+                or r["tenderId"] in seen):
+            return False
+        seen.add(r["tenderId"])
+        opening[:] = [r["tenderId"]]
+        return True
+
+    try:
+        for r, details in _v2_walk(page, rows, dates, total, claim):
+            opening.clear()
+            if details is not None:
+                item["tenders"].append({"category": "SPECIAL", "sub_category": None, "keyword": None,
+                                        "organisation": item["organisation"], "href": None, "id": r["tenderId"],
+                                        **details})
+            # an organisation with many untitled tenders takes minutes: show it is not stuck
+            progress(f"{item['organisation']}: {len(item['tenders'])} untitled tenders so far")
+    except Exception:
+        seen.difference_update(opening)  # the tender that failed to open is free again for the second try
+        raise
+
+
+def _v2_untitled(page, portal, dates, seen, finish, extract_and_upload) -> None:
+    """New-format portal: the organisation list (search with no filter = every organisation), then each
+    organisation's tenders: its tender count opens them behind a captcha box, Back returns to the same page."""
+    def search():
+        page.goto(urljoin(portal, "/#/TendersByOrganisation"))
+        # after a failure the page is already at this address and goto alone keeps an open captcha box. "commit":
+        # the site can take minutes to call the page loaded; the next two lines wait for what matters
+        page.reload(wait_until="commit")
+        page.wait_for_selector("#btn_Search")
+        page.wait_for_load_state("networkidle")  # a Search pressed while the page still loads is ignored
+        return _v2_search(page)
+
+    def why(e: Exception) -> str:
+        return f"{step}: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
+
+    def close(item) -> None:
+        """An organisation is finished: upload its tenders, log them, send its item."""
+        nonlocal found
+        done.add(item["organisation"])
+        for tender in item["tenders"]:
+            _finish(tender, extract_and_upload)
+        if item["tenders"]:
+            log_block(f"UNTITLED > {item['organisation']}", item["tenders"])
+        if item["tenders"] or item["error"]:
+            finish(item)
+        found += len(item["tenders"])
+        progress(f"{len(done)}/{total} organisations, {found} untitled tenders")
+
+    def gave_up() -> bool:
+        if failed < 3:
+            return False
+        if held:  # the organisation waiting for its second try keeps what it has
+            close(held)
+        err = f"stopped after 3 failures in a row, {total - len(done)} organisations not searched"
+        log(f"ERROR UNTITLED: {err}")
+        finish({"portal": portal, "organisation": None, "tenders": [], "error": err})
+        return True
+
+    def search_again() -> bool:
+        """Back to a known place after a failure: organisations already done are skipped. False = gave up."""
+        nonlocal orgs, total, read, failed, step
+        step = "search again"
+        while not gave_up():
+            try:
+                orgs, total = search()
+                read = len(orgs)
+                return True
+            except Exception as e:
+                failed += 1
+                log(f"ERROR UNTITLED > {why(e)}")
+        return False
+
+    step, orgs, total, read, done, failed, found = "search", [], 0, 0, set(), 0, 0
+    retried, held = set(), None  # organisations given a second try; the item of the one waiting for it
+    orgs, total = search()
+    read = len(orgs)
+    ORGS_SEARCHED[portal] = total
+    while True:
+        org = next((o for o in orgs if o["orgName"] not in done), None)
+        if org is None:  # this page is finished
+            if not total or read >= total:
+                return
+            step = "next page of organisations"
+            try:
+                orgs = _v2_load_list(page, lambda: page.locator(V2_NEXT).click(timeout=V2_CLICK))
+                read += len(orgs)
+            except Exception as e:
+                failed += 1
+                log(f"ERROR UNTITLED > {why(e)}")
+                if not search_again():
+                    return
+            continue
+        name = org["orgName"]
+        item = held if held and held["organisation"] == name else \
+            {"portal": portal, "organisation": name, "tenders": [], "error": None}
+        held, item["error"] = None, None
+        try:
+            step = "tender count"
+            # the row is taken by its place and must show this name: one name can be the start of another
+            row = page.locator("table tbody tr").nth(orgs.index(org)).filter(has_text=name)
+            rows = _v2_load_list(page, lambda: row.locator("a").click(timeout=V2_CLICK), box_first=True)
+            step = "tenders of the organisation"
+            _v2_org_tenders(page, rows, org["orgCount"], dates, seen, item)
+            step = "back to organisations"
+            back = page.get_by_role("button", name="Back", exact=True)
+            orgs = _v2_load_list(page, lambda: back.click(timeout=V2_CLICK))
+            failed = 0
+        except Exception as e:  # keep what was collected; one more try, then on with the next organisation
+            item["error"] = why(e)
+            failed += 1
+            again = name not in retried and failed < 3
+            log(f"ERROR UNTITLED > {name}: {item['error']} ({len(item['tenders'])} tenders kept"
+                f"{', trying this organisation once more' if again else ''})")
+            if again:
+                retried.add(name)
+                held = item  # the second try adds to the same item; tenders already in it are not opened again
+        if held is None:
+            close(item)
+        if failed and not search_again():  # where the page is now is unknown
+            return
+
+
 def scrape_untitled(portal: str, headless: bool = False, on_org=None, days: int = 0) -> list[dict]:
     """One item per organisation with untitled tenders (or an error): {portal, organisation, tenders, error}.
     Portal-level failure -> a single item with organisation None. `on_org(item)` is called as each finishes."""
@@ -87,19 +217,32 @@ def scrape_untitled(portal: str, headless: bool = False, on_org=None, days: int 
     chrome = os.environ.get("CHROME_PATH")  # the Docker image ships /usr/bin/chromium, not Playwright's build
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=headless,
+            browser = p.chromium.launch(headless=headless, args=CHROMIUM_ARGS,
                                         executable_path=chrome if chrome and os.path.exists(chrome) else None)
             context = browser.new_context()
             page = context.new_page()
             try:
                 page.goto(portal)
-                page.locator(ORG_LINK).first.click(timeout=30_000)
-                page.wait_for_selector("#table", timeout=30_000)
-                orgs = _organisations(page)
+                page.wait_for_selector("#SearchDescription, #app", state="attached", timeout=30_000)
+                new_ui = not page.locator("#SearchDescription").count()  # the new format is an empty page with #app
+                if not new_ui:
+                    page.locator(ORG_LINK).first.click(timeout=30_000)
+                    page.wait_for_selector("#table", timeout=30_000)
+                    orgs = _organisations(page)
             except Exception as e:
                 err = f"no 'Tenders by Organisation' list: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
                 log(f"ERROR UNTITLED: {err}")
                 finish({"portal": portal, "organisation": None, "tenders": [], "error": err})
+                browser.close()
+                return items
+            if new_ui:
+                page.set_default_timeout(V2_TIMEOUT)
+                try:
+                    _v2_untitled(page, portal, dates, seen, finish, extract_and_upload)
+                except Exception as e:  # e.g. the search captcha never solved: what was sent so far stays sent
+                    err = f"organisation flow stopped: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
+                    log(f"ERROR UNTITLED: {err}")
+                    finish({"portal": portal, "organisation": None, "tenders": [], "error": err})
                 browser.close()
                 return items
             ORGS_SEARCHED[portal] = len(orgs)
@@ -161,8 +304,9 @@ assert not is_untitled("[Theme painting work on metro pillars]", "20/2026-27")
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(errors="replace")  # page fields contain ₹, which crashes a cp1252 console
-    if len(sys.argv) != 2:
-        sys.exit("usage: python -m nic_automation.org_scraper <portal>")
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: python -m nic_automation.org_scraper <portal> [days]")
+    days = int(sys.argv[2]) if len(sys.argv) == 3 else 0
 
     def show(item):
         if item["error"]:
@@ -172,5 +316,5 @@ if __name__ == "__main__":
                               "documents": [d["url"] for d in t["Tenders Documents"]]}, ensure_ascii=False), flush=True)
 
     started = time.monotonic()
-    found = scrape_untitled(sys.argv[1], headless=os.environ.get("HEADLESS", "1") != "0", on_org=show)
-    log_summary(sys.argv[1], [], found, window_label(published_window()), (time.monotonic() - started) / 60)
+    found = scrape_untitled(sys.argv[1], headless=os.environ.get("HEADLESS", "1") != "0", on_org=show, days=days)
+    log_summary(sys.argv[1], [], found, window_label(published_window(days)), (time.monotonic() - started) / 60)

@@ -39,6 +39,7 @@ services:
     command: python manage.py consume_tender_sync_v2
     environment:
       DJANGO_SETTINGS_MODULE: config.settings_v2
+      MALLOC_ARENA_MAX: 2  # 7 scrape threads: without this the C allocator keeps one memory pool per thread
     restart: unless-stopped
     env_file:
       - .env.production

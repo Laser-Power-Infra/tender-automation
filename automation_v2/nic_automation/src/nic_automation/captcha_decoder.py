@@ -103,6 +103,8 @@ def fix_case(text: str, data: bytes) -> str:
     glyphs along x. Ascenders/descenders (T/t, B/b, J/j...) are left to ddddocr: their cases look alike at this size.
     """
     rgb = _flatten_image(data)
+    if rgb.height < 45:  # new portal format: the image is 30 px tall, half the size the pixel limits here were set on
+        rgb = rgb.resize((rgb.width * 2, rgb.height * 2), Image.Resampling.LANCZOS)
     boxes = _boxes(_glyph_mask(rgb))
     if len(boxes) != len(text):
         return text
