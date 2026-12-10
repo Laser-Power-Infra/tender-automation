@@ -12,6 +12,7 @@ Manual run (prints the S3 links, no webhook, no queue):
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urljoin
 
 if __name__ == "__main__":
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings_v2")
@@ -23,7 +24,8 @@ from .fetch import BOQ_FILE, TENDER_DOCUMENT, _file, _non_gem_tag  # noqa: E402
 from .lib.zip_utils import extract_and_upload  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent / "nic_automation" / "src"))
-from nic_automation.scraper import log, parse_results, tender_details, why_no_files  # noqa: E402
+from nic_automation.scraper import (V2_LIST, _v2_details, _v2_open_list, _v2_search, log,  # noqa: E402
+                                    parse_results, tender_details, why_no_files)
 
 
 def _download(ref: str, portal: str, headless: bool) -> str | None:
@@ -37,6 +39,9 @@ def _download(ref: str, portal: str, headless: bool) -> str | None:
             page = context.new_page()
             try:
                 page.goto(portal)
+                page.wait_for_selector("#SearchDescription, #app", state="attached", timeout=30_000)
+                if not page.locator("#SearchDescription").count():  # new format: an empty page with #app
+                    return _v2_download(page, ref, portal)
                 page.fill("#SearchDescription", ref)
                 page.press("#SearchDescription", "Enter")
                 page.wait_for_load_state()
@@ -53,6 +58,20 @@ def _download(ref: str, portal: str, headless: bool) -> str | None:
                 log(f"[{ref}] {portal}: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}")
         finally:
             browser.close()
+    return None
+
+
+def _v2_download(page, ref: str, portal: str) -> str | None:
+    """New-format portal: search the Tender ID on #/ActiveTenders, open the tender, download its zip."""
+    _v2_open_list(page, urljoin(portal, V2_LIST))
+    rows, _ = _v2_search(page, ref, field="#txt_tenderId")
+    if not any(r["tenderId"] == ref for r in rows):
+        log(f"[{ref}] not found on {portal} ({len(rows)} result rows)")
+        return None
+    details, _ = _v2_details(page, ref)
+    if details and details["zip_path"]:
+        return details["zip_path"]
+    log(f"[{ref}] found on {portal} but no documents ({why_no_files(ref) or 'excluded, or no zip'})")
     return None
 
 

@@ -9,7 +9,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 SECRET_KEY = "django-insecure-automation-key-not-for-production"
-DEBUG = True
+DEBUG = os.getenv("DEBUG") == "1"  # on, Django's error page shows settings such as MQ_URL (with its password)
 
 ALLOWED_HOSTS = ["*"]
 

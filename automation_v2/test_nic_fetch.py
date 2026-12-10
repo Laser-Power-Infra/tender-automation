@@ -107,4 +107,27 @@ assert _tag("tenders/2026_X_1/boq.XLSX") == "boqComparativeChart"
 assert _tag("tenders/2026_X_1/NIT.pdf") == "tenderDocument"
 assert _tag("tenders/2026_X_1/BOQ.pdf") == "tenderDocument"
 
+# new portal format: the Tender ID box is searched; only an exact id is opened, and its zip is the result
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+from automation_v2 import nic_fetch  # noqa: E402
+
+
+class NoPage:
+    set_default_timeout = goto = wait_for_selector = wait_for_load_state = lambda self, *a, **kw: None
+
+
+searched = []
+nic_fetch._v2_search = lambda page, ref, field: searched.append(field) or ([{"tenderId": r} for r in FOUND], len(FOUND))
+nic_fetch._v2_details = lambda page, ref: ({"Tender ID": ref, "zip_path": f"/tmp/{ref}.zip"}, [])
+with contextlib.redirect_stdout(io.StringIO()):
+    FOUND = ["2026_X_10"]  # a near id: not this tender
+    assert nic_fetch._v2_download(NoPage(), "2026_X_1", P) is None
+    FOUND = ["2026_X_1"]
+    assert nic_fetch._v2_download(NoPage(), "2026_X_1", P) == "/tmp/2026_X_1.zip"
+    nic_fetch._v2_details = lambda page, ref: (None, [])  # excluded
+    assert nic_fetch._v2_download(NoPage(), "2026_X_1", P) is None
+assert searched == ["#txt_tenderId"] * 3, searched
+
 print("ok")

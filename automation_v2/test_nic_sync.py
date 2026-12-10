@@ -144,7 +144,9 @@ class FakePage:
         self.pages, self.clicks, self.page = pages, 0, self
 
     goto = reload = wait_for_selector = wait_for = wait_for_load_state = lambda self, *a, **kw: None
+    set_default_timeout = close = lambda self, *a, **kw: None  # noqa: E731
     nth = get_by_role = lambda self, *a, **kw: self  # noqa: E731
+    new_page = lambda self: self  # noqa: E731  (also stands in for the browser context)
     is_disabled = lambda self: False  # noqa: E731
     locator = lambda self, sel: self  # noqa: E731
     filter = lambda self, **kw: self  # noqa: E731
@@ -180,6 +182,36 @@ assert v2_run([[row("A", "07"), row("B", "06")], [row("Z", "07")]], D7, set()) =
 assert v2_run([[row("A", "07"), row("X", "07")], [row("C", "07")]], D7, {"A"}) == (["C"], 1, 0)  # seen / excluded skipped
 assert v2_run([[row("A", "07"), row("B", "06")], [row("C", "06")]], D67, set()) == (["A", "B", "C"], 1, 0)  # short page ends it
 assert v2_run([[row("A", "01"), row("B", "07")], [row("C", "07")]], D7, set()) == (["B", "C"], 1, 1)  # not newest first: read on
+
+
+# a tender that fails to open: the keyword is searched once more (new tab), B is opened again, nothing twice
+def keyword_retry(fail_times):
+    """-> (tender ids kept, tenders opened, seen afterwards, the error raised or None)."""
+    fails, opened, seen = [fail_times], [], set()
+    rows = [row("A", "07"), row("B", "07")]
+    scraper._v2_search = lambda page, keyword: (rows, 2)
+
+    def details(page, tender_id):
+        opened.append(tender_id)
+        if tender_id == "B" and fails[0]:
+            fails[0] -= 1
+            raise TimeoutError("tender page did not open")
+        return {"Tender ID": tender_id}, rows
+
+    scraper._v2_details = details
+    item = {"category": "EPC", "sub_category": "Solar", "keyword": "road", "tenders": []}
+    try:
+        scraper._v2_keyword(FakePage([rows]), "https://x/#/ActiveTenders", item, seen, threading.Lock(), D7)
+        error = None
+    except TimeoutError as e:
+        error = str(e)
+    return [t["id"] for t in item["tenders"]], opened, seen, error
+
+
+with contextlib.redirect_stdout(io.StringIO()):
+    assert keyword_retry(1) == (["A", "B"], ["A", "B", "B"], {"A", "B"}, None)  # second try gets B
+    # failed twice: the error goes up, A is kept, and B is free for another keyword
+    assert keyword_retry(2) == (["A"], ["A", "B", "B"], {"A"}, "tender page did not open")
 
 # new format, organisation flow: of an organisation's rows only the untitled ones inside the window are opened
 from nic_automation import org_scraper  # noqa: E402

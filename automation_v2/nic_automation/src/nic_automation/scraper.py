@@ -185,7 +185,7 @@ CAPTCHA_IMG = "#captchaImage"
 CAPTCHA_REFRESH = "#captcha"
 CAPTCHA_SUBMIT = "#Submit"
 CAPTCHA_TRIES = 10
-# memory: 7 of these browsers run at once, and one tab runs every search of its group
+BROWSERS = 1  # sub-categories searched at once, one browser each: 2 sync workers x 7 browsers crashed Docker
 CHROMIUM_ARGS = ["--disable-dev-shm-usage",  # Docker gives /dev/shm only 64 MB
                  "--disable-gpu", "--disable-extensions",
                  "--disable-features=BackForwardCache,Translate,MediaRouter",  # don't keep the pages already left
@@ -413,16 +413,17 @@ def _v2_load_list(page, click, box_first=False):
     return _v2_rows(resp)
 
 
-def _v2_search(page, keyword=None):
-    """Type the keyword (none on the organisations page) and the captcha, press Search. Returns (rows of the
-    first page, how many the site lists in all). The rows are the site's own data: {"tenderId", "publishDate", ...}."""
+def _v2_search(page, keyword=None, field="#txt_tenderTitle"):
+    """Type the keyword into `field` (none on the organisations page; "#txt_tenderId" for one tender) and the
+    captcha, press Search. Returns (rows of the first page, how many the site lists in all). The rows are the
+    site's own data: {"tenderId", "publishDate", ...}."""
     src = None
     for attempt in range(V2_CAPTCHA_TRIES):
         if keyword is not None:
-            page.fill("#txt_tenderTitle", keyword)  # on every try: the page empties the form when it finishes loading
+            page.fill(field, keyword)  # on every try: the page empties the form when it finishes loading
         if keyword is not None and not attempt:
             page.wait_for_timeout(500)
-            refused = page.locator("#txt_tenderTitle-messages").inner_text().strip()
+            refused = page.locator(f"{field}-messages").inner_text().strip()
             if refused:  # the site's own rule: 3+ letters, only a few special characters
                 raise RuntimeError(f"the website does not accept this keyword: {refused}")
         text, src = _v2_captcha(page, src)
@@ -573,12 +574,19 @@ def _v2_walk(page, rows, dates, total: int, claim, on_rows=lambda rows: None):
         rows = _v2_load_list(page, lambda: nxt.click(timeout=V2_CLICK))
 
 
-def _v2_keyword(page, list_url, item, seen, seen_lock, dates) -> None:
-    """New-format portal: search the keyword and add every tender e-Published in the window to item["tenders"]."""
+def _v2_open_list(page, list_url) -> None:
+    """Open the search page (#/ActiveTenders) and wait until a Search can be pressed."""
+    page.set_default_timeout(V2_TIMEOUT)
     page.goto(list_url)
     page.wait_for_selector("#txt_tenderTitle")
-    rows, total = _v2_search(page, item["keyword"])
-    listed, in_range = set(), set()  # tender ids
+    page.wait_for_load_state("networkidle")  # a Search pressed while the page still loads is ignored
+
+
+def _v2_keyword(context, list_url, item, seen, seen_lock, dates) -> None:
+    """New-format portal: search the keyword and add every tender e-Published in the window to item["tenders"].
+    Each try runs in a new tab, closed after it: memory stays flat over a long run, and a captcha box left open
+    by a failure is gone. A failed try frees the tender it was opening, and the keyword is searched once more."""
+    listed, in_range, opening, total = set(), set(), [], 0  # tender ids; the one being opened; the site's count
 
     def count(rows):
         listed.update(r["tenderId"] for r in rows)
@@ -590,12 +598,31 @@ def _v2_keyword(page, list_url, item, seen, seen_lock, dates) -> None:
             if published_date(r["publishDate"]) not in dates or r["tenderId"] in seen:
                 return False
             seen.add(r["tenderId"])
+            opening[:] = [r["tenderId"]]
             return True
 
-    for r, details in _v2_walk(page, rows, dates, total, claim, count):
-        if details is not None:
-            item["tenders"].append({"category": item["category"], "sub_category": item["sub_category"],
-                                    "keyword": item["keyword"], "href": None, "id": r["tenderId"], **details})
+    for attempt in (1, 2):
+        page = context.new_page()
+        try:
+            _v2_open_list(page, list_url)
+            rows, total = _v2_search(page, item["keyword"])
+            for r, details in _v2_walk(page, rows, dates, total, claim, count):
+                opening.clear()
+                if details is not None:
+                    item["tenders"].append({"category": item["category"], "sub_category": item["sub_category"],
+                                            "keyword": item["keyword"], "href": None, "id": r["tenderId"],
+                                            **details})
+            return
+        except Exception as e:
+            with seen_lock:
+                seen.difference_update(opening)  # not read: free for the next try or another keyword
+            opening.clear()
+            if attempt == 2 or "does not accept" in str(e):
+                raise
+            log(f"ERROR {item['category']} > {item['keyword']}: {type(e).__name__}: "
+                f"{str(e).splitlines()[0] if str(e) else ''} ({len(item['tenders'])} tenders kept, trying once more)")
+        finally:
+            page.close()
 
 
 def _use_v2_lib():
@@ -644,10 +671,8 @@ def _scrape_group(portal, group, seen, seen_lock, headless, extract_and_upload, 
                 new_ui = not page.locator("#SearchDescription").count()  # the new format is an empty page with #app
                 list_url = urljoin(portal, V2_LIST)
                 if new_ui:
-                    page.set_default_timeout(V2_TIMEOUT)
-                    page.goto(list_url)
-                    page.wait_for_selector("#txt_tenderTitle")
-                    page.wait_for_load_state("networkidle")  # a Search pressed while the page still loads is ignored
+                    _v2_open_list(page, list_url)
+                    page.close()  # each keyword opens its own tab
             except Exception as e:
                 log(f"ERROR {label}: portal skipped: {type(e).__name__}: {str(e).splitlines()[0]}")
                 for item in group:
@@ -661,7 +686,7 @@ def _scrape_group(portal, group, seen, seen_lock, headless, extract_and_upload, 
                 where = f"{item['category']} > {keyword}"
                 try:
                     if new_ui:
-                        _v2_keyword(page, list_url, item, seen, seen_lock, dates)
+                        _v2_keyword(context, list_url, item, seen, seen_lock, dates)
                     else:
                         page.goto(portal)
                         page.fill("#SearchDescription", keyword)
@@ -758,7 +783,7 @@ def scrape(portals: list[str], only_keyword: str | None = None, headless: bool =
         groups = {}
         for item in portal_items:
             groups.setdefault((item["category"], item["sub_category"]), []).append(item)
-        with ThreadPoolExecutor(max_workers=max(len(groups), 1)) as pool:
+        with ThreadPoolExecutor(max_workers=max(min(len(groups), BROWSERS), 1)) as pool:
             futures = [pool.submit(_scrape_group, portal, g, seen, seen_lock, headless, extract_and_upload, finish,
                                    dates) for g in groups.values()]
             for f in futures:

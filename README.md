@@ -10,7 +10,7 @@ Running services (`docker-compose.yml`, deployed by GitHub Actions on every push
 |---|---|---|
 | `automation-v2-tasks` (x2) | `automation-v2:tasks` | download jobs (`file.fetched_*`) |
 | `automation-v2-parsing` | `automation-v2:parsing` | parsing jobs (`file.parsed_*`) |
-| `automation-v2-sync` (x2) | `automation-v2:sync` | NIC portal sync (`nic.synced_*`), see below |
+| `automation-v2-sync` | `automation-v2:sync` | NIC portal sync (`nic.synced_*`), see below |
 | `automation-v2-api` | - | HTTP API on port 4122 |
 
 Webhook format, signatures and the other job payloads: [docs/automation-v2-webhook-events.md](docs/automation-v2-webhook-events.md).
@@ -36,8 +36,10 @@ Publish to `automation-v2:sync`:
 ### What runs, per portal
 
 1. **Keywords** (`nic_automation/scraper.py`): every keyword in `target_websites.py` (`CATEGORY_CONFIG`),
-   one browser per sub-category, all at once. For each keyword: search, open each tender published in
-   the window, read all its fields, download its zip (captcha), upload the files. One webhook per keyword.
+   one sub-category after another in a single browser (`BROWSERS` in `scraper.py`; more browsers at once
+   crashed Docker), a fresh tab per keyword. For each keyword: search, open each tender published in the
+   window, read all its fields, download its zip (captcha), upload the files. One webhook per keyword.
+   A keyword that fails is tried once more.
 2. **Untitled tenders** (`nic_automation/org_scraper.py`): some tenders have only their reference number
    as title, so no keyword finds them. This walks "Tenders by Organisation", opens every organisation's
    tender list and captures the untitled ones in the window. One webhook per organisation that has any.
@@ -110,7 +112,7 @@ uv run python manage.py nic_sync_v2 https://wbtenders.gov.in --days 2 --show
 On the server: `docker compose exec automation-v2-sync python manage.py nic_sync_v2 https://wbtenders.gov.in --days 2`
 
 **It uploads real files to the S3 bucket in `.env`.** A full run (185 keywords plus all organisations)
-takes well over half an hour with a 2-day window.
+takes hours with one browser.
 
 ### Change the keywords
 
@@ -120,10 +122,9 @@ show as errors in the SUMMARY (today: `DI`, `MS` and the three with `&`).
 
 ### Known limits
 
-- The single-tender download (`NIC_DOWNLOAD` on the tasks queue, `nic_fetch.py`) works on old-format
-  portals only.
-- The full keyword run starts 7 browsers at once; on the first full run the portal slowed down to
-  30-50 s per answer after a while.
+- The single-tender download (`NIC_DOWNLOAD` on the tasks queue, `nic_fetch.py`) searches by Tender ID
+  on both formats.
+- At times the portal slows down to 30-50 s per answer.
 
 ## Set up on Windows
 
