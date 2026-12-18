@@ -1,5 +1,5 @@
 services:
-  # Running: automation-v2-api, automation-v2-tasks (x2), automation-v2-parsing, automation-v2-sync. Others disabled.
+  # Running: automation-v2-api, automation-v2-tasks (x2), automation-v2-parsing, automation-v2-sync, automation-v2-result-schedule. Others disabled.
 
   # # automation-v2: stateless workers + webhook registration. Only DB is AUTOMATION_V2_DATABASE_URL.
   automation-v2-tasks:
@@ -40,6 +40,20 @@ services:
     environment:
       DJANGO_SETTINGS_MODULE: config.settings_v2
       MALLOC_ARENA_MAX: 2  # scrape threads: without this the C allocator keeps one memory pool per thread
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    networks:
+      - infra
+
+  # Hourly TenderTiger / Tender247 result sync, in place of kestra-automation (automation_v2/result_scheduler.py)
+  automation-v2-result-schedule:
+    image: ghcr.io/laser-power-infra/django-worker:${APP_VERSION:-latest}
+    command: python manage.py schedule_result_sync_v2 --now
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings_v2
+      CHROME_PATH: /usr/bin/chromium  # the scrape logs in to the portals in a browser
+      MALLOC_ARENA_MAX: 2
     restart: unless-stopped
     env_file:
       - .env.production

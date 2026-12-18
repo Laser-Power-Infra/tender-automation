@@ -1,12 +1,12 @@
 # Schedulers
 
-This repo has **one** scheduled job: the Kestra flow `scheduler.sync_result`. It calls `POST /api/sync-result` on `automation-v2-api` once an hour. The API scrapes today's tender results from TenderTiger and Tender247 and sends the rows to the webhook of the given `client_id` as `result.synced_*` events (see [automation-v2-webhook-events.md §6.5](automation-v2-webhook-events.md#65-resultsynced_-tender-result-sync)).
+This repo has **one** scheduled job: the hourly result sync. Since 18-Dec-2026 it runs in the `automation-v2-result-schedule` service (`python manage.py schedule_result_sync_v2`, `automation_v2/result_scheduler.py`), in place of the Kestra flow `scheduler.sync_result`, which called `POST /api/sync-result` on `automation-v2-api` once an hour. The API scrapes today's tender results from TenderTiger and Tender247 and sends the rows to the webhook of the given `client_id` as `result.synced_*` events (see [automation-v2-webhook-events.md §6.5](automation-v2-webhook-events.md#65-resultsynced_-tender-result-sync)).
 
 > The sections below from §2 on describe the **legacy** route `POST /api/v1/sync-result/` (`api-server`), which wrote straight into `TenderMerged`. It is kept for reference; the v2 route does no DB writes.
 
 Nothing else runs on a timer. The v2 workers (`automation-v2-tasks`, `automation-v2-parsing`) only consume RabbitMQ jobs, and `automation-v2-api` has no scheduled calls.
 
-> **Current status: not running.** `kestra-automation` (the scheduler) is commented out in `docker-compose.yml`. The v2 route itself is live on `automation-v2-api`. To turn it back on, see [Turning it back on](#turning-it-back-on).
+> **Current status (18-Dec-2026): running in `automation-v2-result-schedule`.** It runs once at start, then every hour at hh:00 UTC (hh:30 IST). The webhook subscriber is `SYNC_RESULT_CLIENT_ID` in `.env.production`, else the one active webhook subscribed to `result.synced_success`; with neither (or several), each run is skipped with an error in the log. `kestra-automation` stays commented out: its `./kestra` folder is not in this repo. The sections below describe the Kestra flow and the legacy route, for reference.
 
 ---
 
