@@ -20,7 +20,7 @@ jobs:
         env:
           TENDER_PARSING_TEMP_DIR: /tmp/tender-parsing
         run: |
-          for m in test_boq test_costing_materials test_dispatch test_nic_fetch test_nic_sync test_result_scheduler test_sync_result test_zip_utils; do
+          for m in test_boq test_costing_materials test_dispatch test_gem_sync test_nic_fetch test_nic_sync test_result_scheduler test_sync_result test_zip_utils; do
             echo "== $m"
             uv run python -m automation_v2.$m
           done
