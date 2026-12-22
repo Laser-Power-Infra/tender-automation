@@ -165,6 +165,26 @@ CATEGORY_CONFIG = {
     },
 }
 
+# GeM (bidplus.gem.gov.in) keywords, read by automation_v2/gem_sync.py. GeM is a product catalogue, so only the
+# products Laser makes are searched; a bid found under two keywords is kept under the first. The NIC list above
+# (EPC phrases) is not used on GeM.
+GEM_CATEGORY_CONFIG = {
+    "Manufacturing": {
+        "Cables": {
+            "keywords": [
+                "Power Cable", "LT Cable", "HT Cable", "Armoured Cable", "XLPE Cable", "PVC Cable",
+                "Control Cable", "Aerial Bunched Cable", "AB Cable", "LT AB Cable", "HT AB Cable",
+                "Covered Conductor", "Service Cable",
+            ]
+        },
+        "Conductors": {
+            "keywords": [
+                "Conductor", "ACSR", "AAAC", "AAC", "AL59", "HTLS",
+            ]
+        },
+    },
+}
+
 # Placeholder: replace with the real list. A tender is skipped if its Work Description contains any of these.
 EXCLUSION_KEYWORDS = []
 

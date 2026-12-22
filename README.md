@@ -126,6 +126,26 @@ show as errors in the SUMMARY (today: `DI`, `MS` and the three with `&`).
   on both formats.
 - At times the portal slows down to 30-50 s per answer.
 
+## GeM sync
+
+The same sync job also takes GeM: put `https://gem.gov.in` (or `https://bidplus.gem.gov.in`) in `portals`.
+
+```json
+{"client_id": "whk_...", "portals": ["https://bidplus.gem.gov.in", "https://wbtenders.gov.in"], "days": 1}
+```
+
+`automation_v2/gem_sync.py`, per keyword in `GEM_CATEGORY_CONFIG` (`target_websites.py`; only Laser's cable and
+conductor products, since GeM is a product catalogue): searches All Bids (ongoing), sorts by Bid Start Date latest
+first, keeps every bid that started in the window (`days` as for NIC), downloads its bid PDF and uploads it to S3.
+No captcha, no login. A bid found under two keywords is kept under the first.
+
+Webhooks are the NIC ones (`nic.synced_success` / `nic.synced_failed`, one per keyword) with `portal` =
+`https://bidplus.gem.gov.in` and the same tender keys: `Tender ID` (bid no.), `Tender Title` / `Work Description`
+(items), `Quantity`, `Organisation Chain` (department), `Published Date` (bid start), `Bid Submission End Date`,
+`RA No`, `source: "GeM"`, `Tenders Documents` (the bid PDF).
+
+By hand: `uv run python manage.py nic_sync_v2 https://gem.gov.in --days 1 --show`
+
 ## Set up on Windows
 
 ```powershell
