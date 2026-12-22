@@ -23,7 +23,7 @@ from .events import WEBHOOK_EVENTS
 
 logger = logging.getLogger(__name__)
 
-TIMEOUT_S = 10
+TIMEOUT_S = 30
 RETRY_DELAY_S = 300  # 5 min between retries
 MAX_RETRIES = 12     # 12 x 5 min = 1 h, then DEAD_QUEUE
 DELAY_QUEUE = "automation-v2:webhooks:delay"  # holding pen with a TTL; expired messages move to RETRY_QUEUE
