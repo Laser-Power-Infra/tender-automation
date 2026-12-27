@@ -30,4 +30,17 @@ class FileStorageService:
         encoded_key = quote(k, safe="")
         url = f"{public_base.rstrip('/')}/{bucket}/{encoded_key}"
         return {"bucket": bucket, "key": k, "url": url}
+
+    def find(self, name, reference_no=None):
+        """{"url", "size"} of a file an earlier run uploaded, or None. The address is built as in upload()."""
+        safe_ref = reference_no.replace("/", "_").replace("\\", "_").strip() if reference_no else ""
+        k = f"{safe_ref}/{name}" if safe_ref else name
+        try:
+            head = _client().head_object(Bucket=settings.S3_BUCKET, Key=k)
+        except Exception:  # not there, or the store cannot say: the caller downloads the file
+            return None
+        public_base = getattr(settings, "S3_PUBLIC_URL", "") or settings.S3_ENDPOINT_URL
+        return {"url": f"{public_base.rstrip('/')}/{settings.S3_BUCKET}/{quote(k, safe='')}", "size": head["ContentLength"]}
+
+
 file_storage = FileStorageService()

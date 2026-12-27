@@ -49,6 +49,14 @@ def run_keeping_alive(connection, fn):
     return box.get("result")
 
 
+def publish_jobs(ch, queue: str, jobs: list[dict] | None) -> None:
+    """Jobs a split job hands on, to the end of its own queue: any free worker takes them. On the consumer's thread."""
+    for job in jobs or []:
+        ch.basic_publish("", queue, json.dumps(job), pika.BasicProperties(delivery_mode=2, content_type="application/json"))
+    if jobs:
+        logger.info("Time limit or split: %s more jobs put on %s", len(jobs), queue)
+
+
 def handle(ch, method, body: bytes, base: str, adapter, handlers: dict) -> None:
     try:
         raw = json.loads(body)

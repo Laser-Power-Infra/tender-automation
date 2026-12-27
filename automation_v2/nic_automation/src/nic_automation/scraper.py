@@ -651,11 +651,20 @@ def _finish(tender, extract_and_upload) -> None:
     tender.pop("id", None)
 
 
-def _scrape_group(portal, group, seen, seen_lock, headless, extract_and_upload, finish, dates) -> None:
+def _late(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() > deadline
+
+
+def _scrape_group(portal, group, seen, seen_lock, headless, extract_and_upload, finish, dates, deadline=None) -> None:
     """One sub-category's keywords on one portal, in this thread's own browser (Playwright objects are per thread).
+    Past `deadline` the keywords not started are marked `left` and nothing more is searched.
     Fills each item of `group` in place; a browser crash marks the unfinished items failed instead of raising."""
     host = urlparse(portal).netloc
     label = f"{group[0]['category']}/{group[0]['sub_category']}"
+    if _late(deadline):
+        for item in group:
+            item["left"] = True
+        return
     _local.ctx = host
     done = 0
     try:
@@ -682,6 +691,11 @@ def _scrape_group(portal, group, seen, seen_lock, headless, extract_and_upload, 
                 return
             any_zip = False  # once one captcha passed, the session carries sp= and later zips download without a captcha
             for ki, item in enumerate(group, 1):
+                if ki > 1 and _late(deadline):
+                    for rest in group[ki - 1:]:
+                        rest["left"] = True
+                    done = len(group)
+                    break
                 keyword = item["keyword"]
                 where = f"{item['category']} > {keyword}"
                 try:
@@ -751,9 +765,11 @@ def _scrape_group(portal, group, seen, seen_lock, headless, extract_and_upload, 
 
 
 def scrape(portals: list[str], only_keyword: str | None = None, headless: bool = False,
-           on_keyword=None, days: int = 0) -> list[dict]:
+           on_keyword=None, days: int = 0, only=None, deadline: float | None = None) -> list[dict]:
     """One item per (portal, keyword) searched: {portal, category, sub_category, keyword, tenders, error}.
     Per portal, every sub-category runs at the same time in its own browser; portals run one after another.
+    `only`: just these (category, sub_category, keyword). `deadline` (time.monotonic()): once past it, the keywords not
+    started come back with "left": True and were not searched.
     `on_keyword(item)` is called (from a worker thread) as soon as each keyword is finished (uploads done).
     A tender whose document captcha failed is still in `tenders`; its "Tenders Documents" is just empty
     (that list only holds files from the downloaded zip, each with its S3 url)."""
@@ -765,6 +781,9 @@ def scrape(portals: list[str], only_keyword: str | None = None, headless: bool =
     keywords = [(category, sub, keyword) for category, subs in CATEGORY_CONFIG.items()
                 for sub, cfg in subs.items() for keyword in cfg["keywords"]
                 if not only_keyword or keyword.lower() == only_keyword.lower()]
+    if only is not None:
+        wanted = {tuple(k) for k in only}
+        keywords = [k for k in keywords if k in wanted]
     dates = published_window(days)  # today, plus `days` older days when the job asks for them
 
     def finish(item) -> None:
@@ -785,7 +804,7 @@ def scrape(portals: list[str], only_keyword: str | None = None, headless: bool =
             groups.setdefault((item["category"], item["sub_category"]), []).append(item)
         with ThreadPoolExecutor(max_workers=max(min(len(groups), BROWSERS), 1)) as pool:
             futures = [pool.submit(_scrape_group, portal, g, seen, seen_lock, headless, extract_and_upload, finish,
-                                   dates) for g in groups.values()]
+                                   dates, deadline) for g in groups.values()]
             for f in futures:
                 f.result()
     return items

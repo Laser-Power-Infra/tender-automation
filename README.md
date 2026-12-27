@@ -128,23 +128,26 @@ show as errors in the SUMMARY (today: `DI`, `MS` and the three with `&`).
 
 ## GeM sync
 
-The same sync job also takes GeM: put `https://gem.gov.in` (or `https://bidplus.gem.gov.in`) in `portals`.
+GeM has its own queue, `automation-v2:gem-sync`, and its own workers (`automation-v2-gem`, 2 of them), so it never waits
+behind the NIC portals or holds them up. One job is one window of **closing dates** (due date of submission):
 
 ```json
-{"client_id": "whk_...", "portals": ["https://bidplus.gem.gov.in", "https://wbtenders.gov.in"], "days": 1}
+{"client_id": "whk_...", "closing_from": "2026-12-28", "closing_to": "2027-01-03", "split_minutes": 10, "parts": 2}
 ```
 
-`automation_v2/gem_sync.py`, per keyword in `GEM_CATEGORY_CONFIG` (`target_websites.py`; only Laser's cable and
-conductor products, since GeM is a product catalogue): searches All Bids (ongoing), sorts by Bid Start Date latest
-first, keeps every bid that started in the window (`days` as for NIC), downloads its bid PDF and uploads it to S3.
-No captcha, no login. A bid found under two keywords is kept under the first.
+The dashboard sends four a day: 0-6, 7-13, 14-28 and 29+ days from today. `automation_v2/gem_sync.py` reads the site's own
+list data (plain HTTP, no browser, no login, one call a second), day by day, nearest first. GeM's search is loose, so
+`our_items` keeps only bids that name a cable or conductor of ours; the relevance check judges them afterwards.
 
-Webhooks are the NIC ones (`nic.synced_success` / `nic.synced_failed`, one per keyword) with `portal` =
-`https://bidplus.gem.gov.in` and the same tender keys: `Tender ID` (bid no.), `Tender Title` / `Work Description`
-(items), `Quantity`, `Organisation Chain` (department), `Published Date` (bid start), `Bid Submission End Date`,
-`RA No`, `source: "GeM"`, `Tenders Documents` (the bid PDF).
+Webhooks are the NIC ones, one per closing day, with `portal` = `https://bidplus.gem.gov.in` and `source: "GeM"`. A reverse
+auction goes under its bid's number. A bid PDF already on S3 is not downloaded again.
 
-By hand: `uv run python manage.py nic_sync_v2 https://gem.gov.in --days 1 --show`
+## No search runs long
+
+Every search job has a time limit (`split_minutes`, default 10). When it is reached, what was read is sent, and what is left
+goes to the end of the same queue as up to `parts` new jobs, which free workers take: GeM by closing days, a portal's
+keywords by keyword, its organisations as one list that carries on where it stopped. Workers: `automation-v2-sync` x3 (one
+browser each: 2 workers x 7 browsers once crashed Docker), `automation-v2-gem` x2. Change the numbers in `deploy.yml`.
 
 ## Set up on Windows
 

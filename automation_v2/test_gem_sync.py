@@ -1,97 +1,136 @@
-"""gem_sync self-check. No browser, no DB, no network: the page, the PDF download and emit are stubbed.
+"""gem_sync self-check. No DB, no network: GeM, the PDF and emit are stubbed.
 
 Run: uv run python -m automation_v2.test_gem_sync
 """
+import json
 import os
-from datetime import date
+from datetime import date, timedelta
+from types import SimpleNamespace
 
 import django
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 django.setup()
 
-from automation_v2 import dispatch, gem_sync, nic_sync  # noqa: E402
-from automation_v2.schemas import sync_adapter  # noqa: E402
+from automation_v2 import dispatch, gem_sync  # noqa: E402
+from automation_v2.schemas import gem_sync_adapter  # noqa: E402
 
-# a GeM address passes the sync job's own check
-assert sync_adapter.validate_python({"portals": ["https://gem.gov.in"], "days": 1}).portals == ["https://gem.gov.in"]
+D = date(2026, 12, 28)
 
-
-def card(n, start, items="LT XLPE Armoured Power Cable 3.5C x 300 sqmm"):
-    return {"bid_no": f"GEM/2026/B/{n}", "href": f"/showbidDocument/{n}", "ra_no": None, "items": items,
-            "quantity": "1200", "department": "Ministry of Power, NTPC", "start": start, "end": "28-12-2026 3:00 PM"}
-
-
-# card -> tender: the NIC tender keys the receivers read
-t = gem_sync.to_tender(card(1, "18-12-2026 5:00 PM"), "Manufacturing", "Cables", "Power Cable")
-assert t["Tender ID"] == t["reference_no"] == "GEM/2026/B/1" and t["source"] == "GeM"
-assert t["Work Description"].startswith("LT XLPE") and t["Organisation Chain"] == "Ministry of Power, NTPC"
-assert t["Published Date"] == "18-12-2026 5:00 PM" and t["Bid Submission End Date"] == "28-12-2026 3:00 PM"
-assert t["href"] == "https://bidplus.gem.gov.in/showbidDocument/1" and t["Tenders Documents"] == []
-
-
-class FakeLocator:
-    def __init__(self, n):
-        self.n = n
-
-    def count(self):
-        return self.n
-
-    def click(self):
-        page.at += 1
+# item lists as GeM printed them on 27-Dec-26: ours
+for text in ("XLPE Cable for Working Voltage up to and Including 1.1 KV Marked To IS 7098 (Part 1)",
+             "CABLE, ARM, 11KV, AL, XLPE, 3X185MM2 51310001100051", "507-0280005-00-A, 1C - 400- AL ARMOURED",
+             "4 Core X10 SQ MM PVC INSULATED ARMOU", "LOW TENSION ARMOUED UG CABLE OF SIZE 25 SQ. MM X 3 1/2 CORE",
+             "4C 35 sqmm XLPE Aluminium Cable", "ACSR DOG CONDUCTOR", "55 SQ.MM. AAAC XLPE covered conductor",
+             "Aluminium Conductors For Overhead Transmission Purposes (V2)", "33kV XLPE Power Cable",
+             "LED Batten Light (V2),PVC Insulated Electric Cables Marked To IS 1554 (Part 1)", "acsr conductor weasel"):
+    assert gem_sync.our_items(text), text
+# not ours: accessories, other kinds, and GeM's loose matches
+for text in ("Cable Joint Kit Suitable for Cables Up to and Including 33 kV (V2)", "4 Bolt Jumper cone for ACSR Moose",
+             "suitable for ACSR Zebra conductor", "ELEPHANT WELDING CABLE", "AAC communication Device",
+             "PVC Insulated Copper Cable Single Core with Rigid Conductor (V2) ISI Marked To IS 694", "Cable network tester",
+             "Cat 6 UTP Cable Roll 305 Mtr", "Hiring 1 School Bus 16 plus 1 Seater on 12 Hrs 1 Driver 1 Conductor", "", None):
+    assert not gem_sync.our_items(text), text
 
 
-class FakePage:
-    """Pages of cards, latest start first, like the real list after the sort."""
-    def __init__(self, pages):
-        self.pages, self.at = pages, 0
-
-    def evaluate(self, _js):
-        return self.pages[self.at]
-
-    def locator(self, sel):
-        assert sel == "#light-pagination a.next"
-        return FakeLocator(1 if self.at + 1 < len(self.pages) else 0)
+def doc(n, items="XLPE Cable IS 7098", **more):
+    return {"b_id": [n], "b_bid_number": [f"GEM/2026/B/{n}"], "bd_category_name": [items], "b_total_quantity": [1200],
+            "ba_official_details_deptName": ["NTPC"], "ba_official_details_minName": ["Ministry of Power"],
+            "final_start_date_sort": ["2026-12-18T17:00:00Z"], "final_end_date_sort": ["2026-12-28T15:00:00Z"], **more}
 
 
-gem_sync._search = lambda page, kw: None
-gem_sync._first_bid = lambda page: None
-gem_sync._wait_list = lambda page, before=None: None
-gem_sync._download_pdf = lambda page, tender: [{"name": "x.pdf", "url": "https://s3/x.pdf"}]
-gem_sync.published_window = lambda days=0: {date(2026, 12, 18), date(2026, 12, 17)}
+t = gem_sync.to_tender(doc(1), "Cables", "cable")
+assert t["Tender ID"] == t["reference_no"] == "GEM/2026/B/1" and t["source"] == "GeM" and t["RA No"] is None
+assert t["Work Description"] == "XLPE Cable IS 7098 | quantity - 1200" and t["Quantity"] == "1200"
+assert t["Bid Submission End Date"] == "28-Dec-2026 03:00 PM" and t["Organisation Chain"] == "NTPC||Ministry of Power"
+assert t["href"] == "https://bidplus.gem.gov.in/showbidDocument/1"
+ra = gem_sync.to_tender(doc(9, b_bid_number=["GEM/2026/R/9"], b_bid_number_parent=["GEM/2026/B/5"], b_id_parent=[55]), "Cables", "cable")
+assert ra["reference_no"] == "GEM/2026/B/5" and ra["RA No"] == "GEM/2026/R/9" and ra["bid_id"] == 55
 
-page = FakePage([
-    [card(1, "18-12-2026 5:00 PM"), card(2, "18-12-2026 9:00 AM"), card(3, "17-12-2026 8:00 PM")],
-    [card(4, "17-12-2026 2:00 PM"), card(5, "16-12-2026 6:00 PM"), card(6, "16-12-2026 1:00 PM")],
-    [card(7, "15-12-2026 1:00 PM")],  # never read: page 2 already went past the window
-])
-item = {"category": "Manufacturing", "sub_category": "Cables", "keyword": "Power Cable", "tenders": [], "error": None}
-seen = {"GEM/2026/B/2"}  # found under an earlier keyword
-gem_sync._keyword(page, item, gem_sync.published_window(), seen)
-assert [x["Tender ID"] for x in item["tenders"]] == ["GEM/2026/B/1", "GEM/2026/B/3", "GEM/2026/B/4"], item["tenders"]
-assert item["out_of_range"] == 2 and page.at == 1, (item, page.at)
-assert all(x["Tenders Documents"] for x in item["tenders"]) and "GEM/2026/B/4" in seen
 
-# nic_sync routes a GeM address to gem_sync, sends one event per keyword after the scrape, NIC portals untouched
-sent, called = [], []
-dispatch.emit = lambda cid, event, data: sent.append((cid, event, data))
-gem_sync.scrape = lambda headless, days: (called.append(("gem", days)) or [
-    {"portal": gem_sync.GEM_PORTAL, "category": "Manufacturing", "sub_category": "Cables", "keyword": "Power Cable",
-     "tenders": [t], "error": None},
-    {"portal": gem_sync.GEM_PORTAL, "category": "Manufacturing", "sub_category": "Conductors", "keyword": "ACSR",
-     "tenders": [], "error": "TimeoutError: GeM bid list did not load"}])
-nic_sync.scrape = lambda portals, headless, days: called.append(("nic", portals[0])) or []
-nic_sync.scrape_untitled = lambda portal, headless, days: []
-nic_sync.run("whk_1", ["https://bidplus.gem.gov.in", "https://wbtenders.gov.in"], days=1)
-assert called == [("gem", 1), ("nic", "https://wbtenders.gov.in")], called
-assert [e for _, e, _ in sent] == ["nic.synced_success", "nic.synced_failed"], sent
-assert sent[0][2]["portal"] == "https://bidplus.gem.gov.in" and sent[0][2]["result"][0]["Tender ID"] == "GEM/2026/B/1"
+class Site:
+    """`cable` finds 12 bids a day over two pages, one of them not ours; the other words find bid 1 of the day again."""
+    def __init__(self, dead=()):
+        self.asked, self.dead = [], dead
 
-# a crashed GeM browser is reported, and the next portal still runs
-sent.clear(), called.clear()
-gem_sync.scrape = lambda headless, days: (_ for _ in ()).throw(RuntimeError("browser died"))
-nic_sync.run("whk_1", ["https://gem.gov.in", "https://wbtenders.gov.in"])
-assert [e for _, e, _ in sent] == ["nic.synced_failed"] and "browser died" in sent[0][2]["error"]
-assert called == [("nic", "https://wbtenders.gov.in")]
+    def bids(self, word, closing, page):
+        self.asked.append((word, closing, page))
+        if closing[0] in self.dead:
+            raise gem_sync.GemError("no answer")
+        base = closing[0].toordinal() * 100
+        if word != "cable":
+            return 1, [doc(base)]
+        every = [doc(base + i, "ELEPHANT WELDING CABLE" if i == 3 else "XLPE Cable IS 7098") for i in range(12)]
+        return 12, every[(page - 1) * 10:page * 10]
+
+
+none = lambda site, tender: []  # noqa: E731
+site = Site()
+items, left = gem_sync.scrape((D, D + timedelta(days=2)), site=site, documents=none)
+assert left is None and [i["day"] for i in items] == [D, D + timedelta(days=1), D + timedelta(days=2)]
+assert [len(i["tenders"]) for i in items] == [11, 11, 11], [len(i["tenders"]) for i in items]
+
+# past the limit: the day begun is finished, whole days are left over, and they are shared out nearest first
+items, left = gem_sync.scrape((D, D + timedelta(days=6)), deadline=0, site=Site(), documents=none)
+assert len(items) == 1 and left == D + timedelta(days=1)
+assert gem_sync.split_days(left, D + timedelta(days=6), 2) == [(D + timedelta(days=1), D + timedelta(days=3)), (D + timedelta(days=4), D + timedelta(days=6))]
+assert gem_sync.split_days(D, D, 4) == [(D, D)]
+for n in range(1, 16):  # every day once, none twice, never more jobs than asked for
+    for parts in (1, 2, 3, 8):
+        got = gem_sync.split_days(D, D + timedelta(days=n - 1), parts)
+        days = [a + timedelta(days=i) for a, b in got for i in range((b - a).days + 1)]
+        assert days == [D + timedelta(days=i) for i in range(n)] and len(got) <= parts, (n, parts, got)
+
+# the open-ended window is one search
+site = Site()
+items, left = gem_sync.scrape((D + timedelta(days=29), D + timedelta(days=400)), deadline=0, site=site, documents=none)
+assert len(items) == 1 and left is None and {c for _, c, _ in site.asked} == {(D + timedelta(days=29), D + timedelta(days=400))}
+
+# run: one event per day, a day GeM did not answer is a failure, and the rest goes on as jobs the queue accepts
+sent = []
+dispatch.emit = lambda cid, event, data: sent.append((event, len(data["result"]), data["portal"]))
+gem_sync.today_ist = lambda: D
+real = gem_sync.scrape
+gem_sync.scrape = lambda closing, deadline: real(closing, None, Site(dead=(D,)), none)
+job = gem_sync_adapter.validate_python({"client_id": "whk_1", "closing_from": "2026-12-20", "closing_to": "2026-12-29"})
+assert gem_sync.run("whk_1", job) == []
+assert sent == [("nic.synced_failed", 0, gem_sync.GEM_PORTAL), ("nic.synced_success", 11, gem_sync.GEM_PORTAL)], sent
+gem_sync.scrape = lambda closing, deadline: real(closing, 0, Site(), none)
+more = gem_sync.run("whk_1", gem_sync_adapter.validate_python({"closing_from": "2026-12-28", "closing_to": "2027-01-03", "parts": 3}))
+assert [m["closing_from"] for m in more] == ["2026-12-29", "2026-12-31", "2027-01-02"] and more[-1]["closing_to"] == "2027-01-03", more
+assert all(gem_sync_adapter.validate_python(json.loads(json.dumps(m))).parts == 3 and m["client_id"] == "whk_1" for m in more)
+for bad in ({}, {"closing_from": "2026-12-28"}, {"closing_from": "2026-12-28", "closing_to": "2026-12-27"},
+            {"closing_from": "2026-12-28", "closing_to": "2026-12-28", "split_minutes": 60}):
+    try:
+        gem_sync_adapter.validate_python(bad)
+        raise AssertionError(f"should reject {bad}")
+    except ValueError:
+        pass
+
+
+# the site: an error page once, then the list; "No data found" is no bids
+class Http:
+    def __init__(self, answers):
+        self.answers, self.headers, self.cookies, self.posts = answers, {}, SimpleNamespace(clear=lambda: None), []
+
+    def get(self, url, timeout):
+        return SimpleNamespace(ok=True, status_code=200, text="var x = {'csrf_bd_gem_nk' : 'abc123'}")
+
+    def post(self, url, timeout, headers, data):
+        self.posts.append(data)
+        answer = self.answers.pop(0)
+        return SimpleNamespace(json=lambda: json.loads(answer))
+
+
+http = Http(["<html>slow down</html>", json.dumps({"code": 200, "response": {"response": {"numFound": 1, "docs": [doc(1)]}}})])
+assert gem_sync.GemSite(http, pause=0).bids("cable", (D, D), 1)[0] == 1 and len(http.posts) == 2
+asked = json.loads(http.posts[1]["payload"])
+assert http.posts[1]["csrf_bd_gem_nk"] == "abc123" and asked["filter"]["byEndDate"] == {"from": "2026-12-28", "to": "2026-12-28"}
+assert gem_sync.GemSite(Http([json.dumps({"code": 404})]), pause=0).bids("AL59", (D, D), 1) == (0, [])
+try:
+    gem_sync.GemSite(Http(["<html>"] * 9), pause=0).bids("cable", (D, D), 1)
+    raise AssertionError("an error page every time is an error")
+except gem_sync.GemError:
+    pass
 
 print("gem_sync: all checks passed")
