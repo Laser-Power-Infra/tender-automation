@@ -139,8 +139,8 @@ The dashboard sends four a day: 0-6, 7-13, 14-28 and 29+ days from today. `autom
 list data (plain HTTP, no browser, no login, one call a second), day by day, nearest first. GeM's search is loose, so
 `our_items` keeps only bids that name a cable or conductor of ours; the relevance check judges them afterwards.
 
-Webhooks are the NIC ones, one per closing day, with `portal` = `https://bidplus.gem.gov.in` and `source: "GeM"`. A reverse
-auction goes under its bid's number. A bid PDF already on S3 is not downloaded again.
+Webhooks are the NIC ones, one per closing day, with `portal` = `https://bidplus.gem.gov.in` and `source: "GeM"`. Reverse
+auctions are left out. A bid PDF already on S3 is not downloaded again.
 
 ## No search runs long
 

@@ -132,18 +132,15 @@ def _when(doc: dict, key: str) -> str | None:
 
 
 def to_tender(doc: dict, sub: str, word: str) -> dict:
-    """A bid of the list in the NIC sync's tender shape. A reverse auction (GEM/yyyy/R/...) goes under its bid's number."""
-    number = str(_one(doc, "b_bid_number") or "")
-    auction = "/R/" in number
-    bid = str(_one(doc, "b_bid_number_parent") or number) if auction else number
-    bid_id = _one(doc, "b_id_parent") if auction else _one(doc, "b_id")
+    """A bid of the list in the NIC sync's tender shape."""
+    bid, bid_id = str(_one(doc, "b_bid_number") or ""), _one(doc, "b_id")
     items, quantity = _one(doc, "bd_category_name", "b_category_name"), _one(doc, "b_total_quantity")
     brief = f"{items} | quantity - {quantity}" if quantity is not None else items
     return {
         "category": "Manufacturing", "sub_category": sub, "keyword": word, "source": "GeM",
         "reference_no": bid, "id": bid, "bid_id": bid_id,
         "href": f"{GEM_PORTAL}/showbidDocument/{bid_id}" if bid_id else None,
-        "Tender ID": bid, "RA No": number if auction else None,
+        "Tender ID": bid,
         "Tender Title": items, "Work Description": brief,
         "Quantity": None if quantity is None else str(quantity),
         "Organisation Chain": "||".join(str(v) for v in (_one(doc, "ba_official_details_deptName"), _one(doc, "ba_official_details_minName")) if v),
@@ -204,6 +201,8 @@ def scrape(closing: tuple[date, date], deadline: float | None = None, site: GemS
                         break
                     read, page = read + len(docs), page + 1
                     for doc in docs:
+                        if "/R/" in str(_one(doc, "b_bid_number")):  # a reverse auction: only who already bid is in it,
+                            continue  # and its dates are not the tender's
                         tender = to_tender(doc, sub, word)
                         ref, brief = tender["reference_no"], tender["Tender Title"]
                         if not ref or ref in seen or not our_items(brief) or is_excluded(brief or ""):

@@ -40,12 +40,10 @@ def doc(n, items="XLPE Cable IS 7098", **more):
 
 
 t = gem_sync.to_tender(doc(1), "Cables", "cable")
-assert t["Tender ID"] == t["reference_no"] == "GEM/2026/B/1" and t["source"] == "GeM" and t["RA No"] is None
+assert t["Tender ID"] == t["reference_no"] == "GEM/2026/B/1" and t["source"] == "GeM"
 assert t["Work Description"] == "XLPE Cable IS 7098 | quantity - 1200" and t["Quantity"] == "1200"
 assert t["Bid Submission End Date"] == "28-Dec-2026 03:00 PM" and t["Organisation Chain"] == "NTPC||Ministry of Power"
 assert t["href"] == "https://bidplus.gem.gov.in/showbidDocument/1"
-ra = gem_sync.to_tender(doc(9, b_bid_number=["GEM/2026/R/9"], b_bid_number_parent=["GEM/2026/B/5"], b_id_parent=[55]), "Cables", "cable")
-assert ra["reference_no"] == "GEM/2026/B/5" and ra["RA No"] == "GEM/2026/R/9" and ra["bid_id"] == 55
 
 
 class Site:
@@ -61,6 +59,7 @@ class Site:
         if word != "cable":
             return 1, [doc(base)]
         every = [doc(base + i, "ELEPHANT WELDING CABLE" if i == 3 else "XLPE Cable IS 7098") for i in range(12)]
+        every[5] = doc(9, b_bid_number=["GEM/2026/R/9"])  # a reverse auction is not a new tender
         return 12, every[(page - 1) * 10:page * 10]
 
 
@@ -68,7 +67,7 @@ none = lambda site, tender: []  # noqa: E731
 site = Site()
 items, left = gem_sync.scrape((D, D + timedelta(days=2)), site=site, documents=none)
 assert left is None and [i["day"] for i in items] == [D, D + timedelta(days=1), D + timedelta(days=2)]
-assert [len(i["tenders"]) for i in items] == [11, 11, 11], [len(i["tenders"]) for i in items]
+assert [len(i["tenders"]) for i in items] == [10, 10, 10], [len(i["tenders"]) for i in items]
 
 # past the limit: the day begun is finished, whole days are left over, and they are shared out nearest first
 items, left = gem_sync.scrape((D, D + timedelta(days=6)), deadline=0, site=Site(), documents=none)
@@ -94,7 +93,7 @@ real = gem_sync.scrape
 gem_sync.scrape = lambda closing, deadline: real(closing, None, Site(dead=(D,)), none)
 job = gem_sync_adapter.validate_python({"client_id": "whk_1", "closing_from": "2026-12-20", "closing_to": "2026-12-29"})
 assert gem_sync.run("whk_1", job) == []
-assert sent == [("nic.synced_failed", 0, gem_sync.GEM_PORTAL), ("nic.synced_success", 11, gem_sync.GEM_PORTAL)], sent
+assert sent == [("nic.synced_failed", 0, gem_sync.GEM_PORTAL), ("nic.synced_success", 10, gem_sync.GEM_PORTAL)], sent
 gem_sync.scrape = lambda closing, deadline: real(closing, 0, Site(), none)
 more = gem_sync.run("whk_1", gem_sync_adapter.validate_python({"closing_from": "2026-12-28", "closing_to": "2027-01-03", "parts": 3}))
 assert [m["closing_from"] for m in more] == ["2026-12-29", "2026-12-31", "2027-01-02"] and more[-1]["closing_to"] == "2027-01-03", more
