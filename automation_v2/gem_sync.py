@@ -1,223 +1,248 @@
-"""GeM (bidplus.gem.gov.in) keyword sync: the GeM side of the sync job.
+"""GeM (bidplus.gem.gov.in) sync: every open bid for Laser's cables and conductors, split by closing date.
 
-A sync job whose `portals` lists a GeM address (https://gem.gov.in or https://bidplus.gem.gov.in) runs this in
-place of the NIC flows (nic_sync.run routes it). Per keyword in GEM_CATEGORY_CONFIG: search "All Bids" (ongoing
-bids), sort by Bid Start Date, latest first, read every bid that started in the date window, download its bid
-PDF, upload it to S3. One nic.synced_* webhook per keyword, the same envelope and the same tender fields as the
-NIC sync ("Tender ID", "Work Description", ...), with "source": "GeM" and the portal https://bidplus.gem.gov.in.
+Runs in its own workers on V2_GEM_QUEUE (consume_gem_sync_v2), so GeM never waits behind the NIC portals or holds
+them up (MD, 27-Dec-26). One job is one closing window (`closing_from` .. `closing_to`, the due date of submission):
+the dashboard sends 0-6, 7-13, 14-28 and 29+ days from today. A job that reaches its time limit hands the days it has
+not read to new jobs (see split_days), so it never runs long whatever the number of bids.
 
-GeM needs no captcha or login for the bid list and the bid PDF. The list page shows 10 bids, with
-"Prev 1 2 ... Next" links (#light-pagination). Card layout checked on the live site 18-Dec-2026:
-  div.card > div.block_header a.bid_no_hover (bid no; an RA card has a second one, GEM/yyyy/R/...)
-           > div.card-body: Items (a[data-content] = full text), Quantity, Department Name And Address,
-             span.start_date / span.end_date ("18-12-2026 5:00 PM", India time)
+No browser: the list page's own data call (POST /all-bids-data, JSON, 10 bids a page) and the bid PDF are plain HTTP,
+no login, no captcha. At most one call a second per worker: a public site, and it answers with an error page when
+asked faster (seen 27-Dec-26). GeM's search is loose ("Power Cable" found 4,498 bids, most of them not cables), so the
+words are few and wide, and `our_items` keeps only bids that name a cable or conductor of ours. The AI relevance check
+judges those afterwards; in doubt a bid is kept.
+
+Tenders go out as nic.synced_* webhooks, the NIC envelope and field names, "source": "GeM".
 """
+import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
+import requests
 from django.conf import settings
 
 sys.path.insert(0, str(Path(__file__).parent / "nic_automation" / "src"))
-from nic_automation.scraper import is_excluded, published_window  # noqa: E402
-from nic_automation.target_websites import GEM_CATEGORY_CONFIG  # noqa: E402
+from nic_automation.scraper import is_excluded, today_ist  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
 GEM_PORTAL = "https://bidplus.gem.gov.in"
-LIST_URL = f"{GEM_PORTAL}/all-bids"
-MAX_PAGES = 60  # 600 bids per keyword: far more than one day brings; stops a run that never ends
-PAGE_WAIT_MS = 20000
+SEARCHES = [("Cables", "cable"), ("Cables", "XLPE"), ("Conductors", "conductor"), ("Conductors", "ACSR"),
+            ("Conductors", "AAAC"), ("Conductors", "HTLS")]
+PER_PAGE = 10
+PAUSE_S = 1.0
+TRIES = 4
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 
 
 def is_gem(portal: str) -> bool:
     return urlparse(portal).netloc.lower().endswith("gem.gov.in")
 
 
-def start_date(text: str | None) -> date | None:
-    """Date part of a GeM card date like "18-12-2026 5:00 PM"; None if it can't be read."""
+# ---------------------------------------------------------------- which bids are ours
+# An item that only goes with a cable, or is a kind Laser does not make.
+_NOT_OURS = re.compile(
+    r"joint|terminat|terminal|\bkits?\b|gland|\blugs?\b|clamp|insulator|fitting|connector|jumper|suitable for (acsr|aaac|htls)"
+    r"|flexible|optic|\bofc\b|coaxial|telephone|communication|\bcat ?-?[56]|instrument|submers|solar|\b694\b|weld|tester|locator|vehicle", re.I)
+_OURS = re.compile(
+    r"\bxlpe\b|\b7098\b|\b1554\b|\barmou|\bacsr\b|\baaac\b|\bal-?59\b|\bhtls\b|\bcovered conductor|\bover ?head\b.*\bconductor|\bconductors?\b.*\bover ?head\b"
+    r"|\b(power|control|signal\w*|service|aerial|bunched|abc?|ht|lt|ug|under ?ground|high tension|low tension|alumin\w*|\d+(\.\d+)? ?kv)\b[^,]*\bcables?\b"
+    r"|\bcables?\b[^,]*\b(alumin\w*|\d+(\.\d+)? ?kv|under ?ground|aerial|bunched)\b", re.I)
+
+
+def our_items(text: str | None) -> bool:
+    """Does the bid's item list name a cable or conductor of ours, accessories and other kinds left aside?"""
+    return bool(_OURS.search(",".join(i for i in (text or "").split(",") if not _NOT_OURS.search(i))))
+
+
+# ---------------------------------------------------------------- GeM's list
+class GemError(Exception):
+    pass
+
+
+class GemSite:
+    """The bid list as the site's own page asks for it. One session: a cookie and the token printed in the page."""
+
+    def __init__(self, session=None, pause: float = PAUSE_S):
+        self.http, self.pause, self.token = session or requests.Session(), pause, None
+        self.http.headers.update({"User-Agent": UA})
+
+    def _open(self) -> None:
+        time.sleep(self.pause)
+        res = self.http.get(f"{GEM_PORTAL}/all-bids", timeout=60)
+        found = re.search(r"csrf_bd_gem_nk'\s*:\s*'([a-f0-9]+)'", res.text) if res.ok else None
+        if not found:
+            raise GemError(f"GeM's list page did not open (HTTP {res.status_code})")
+        self.token = found.group(1)
+
+    def bids(self, word: str, closing: tuple[date, date], page: int) -> tuple[int, list[dict]]:
+        """(bids found in all, this page's bids). Tried again on an error page, a new session and a longer pause each time."""
+        why = ""
+        for attempt in range(TRIES):
+            try:
+                if not self.token:
+                    self._open()
+                time.sleep(self.pause)
+                res = self.http.post(f"{GEM_PORTAL}/all-bids-data", timeout=60, headers={"X-Requested-With": "XMLHttpRequest"}, data={
+                    "csrf_bd_gem_nk": self.token,
+                    "payload": json.dumps({
+                        "page": page, "param": {"searchBid": word, "searchType": "fullText"},
+                        "filter": {"bidStatusType": "ongoing_bids", "byType": "all", "highBidValue": "",
+                                   "byEndDate": {"from": closing[0].isoformat(), "to": closing[1].isoformat()},
+                                   "sort": "Bid-End-Date-Oldest"}})})
+                body = res.json()
+                if body.get("code") == 404:  # "No data found"
+                    return 0, []
+                found = body["response"]["response"]
+                return int(found["numFound"]), found["docs"]
+            except (requests.RequestException, ValueError, KeyError, TypeError, GemError) as e:
+                why = f"{type(e).__name__}: {e}"
+                self.token = None
+                self.http.cookies.clear()
+                time.sleep(self.pause * 5 * (attempt + 1))
+        raise GemError(f"GeM did not answer for {word}, page {page}: {why}")
+
+    def pdf(self, bid_id) -> bytes:
+        time.sleep(self.pause)
+        res = self.http.get(f"{GEM_PORTAL}/showbidDocument/{bid_id}", timeout=90)
+        return res.content if res.ok and res.content.startswith(b"%PDF") else b""
+
+
+def _one(doc: dict, *keys: str):
+    for key in keys:
+        value = doc.get(key)
+        value = value[0] if isinstance(value, list) and value else value
+        if value not in (None, "", []):
+            return value
+    return None
+
+
+def _when(doc: dict, key: str) -> str | None:
+    """GeM writes India time with a "Z": 2026-12-28T20:00:00Z is 8 pm IST. Sent as the portals print it."""
     try:
-        return datetime.strptime((text or "").split()[0], "%d-%m-%Y").date()
-    except (ValueError, IndexError):
+        return datetime.strptime(str(_one(doc, key))[:19], "%Y-%m-%dT%H:%M:%S").strftime("%d-%b-%Y %I:%M %p")
+    except ValueError:
         return None
 
 
-assert start_date("18-12-2026 5:00 PM") == date(2026, 12, 18)
-assert start_date(" 01-12-2026 1:07 PM ") == date(2026, 12, 1)
-assert start_date("") is None and start_date(None) is None and start_date("NA") is None
-assert is_gem("https://gem.gov.in") and is_gem("https://bidplus.gem.gov.in/all-bids") and not is_gem("https://wbtenders.gov.in")
-
-
-# Each card of the list page as plain values, read in one call.
-_CARDS_JS = """() => [...document.querySelectorAll('div.card')].filter(c => c.querySelector('a.bid_no_hover')).map(c => {
-  const links = [...c.querySelectorAll('a.bid_no_hover')];
-  const field = (label) => {
-    const row = [...c.querySelectorAll('div.row')].find(r => {
-      const s = r.querySelector('strong'); return s && s.textContent.trim().toLowerCase().startsWith(label);
-    });
-    if (!row) return null;
-    const s = row.querySelector('strong');
-    return row.textContent.replace(s.textContent, '').replace(/\\s+/g, ' ').trim() || null;
-  };
-  const items = c.querySelector('a[data-content]');
-  const deptCol = [...c.querySelectorAll('div.card-body div[class*="col-"]')].find(d => /department/i.test(d.textContent));
-  const deptRows = deptCol ? [...deptCol.querySelectorAll(':scope > div.row')] : [];
-  return {
-    bid_no: links[0].textContent.trim(),
-    href: links[0].getAttribute('href'),
-    ra_no: links.length > 1 ? links[1].textContent.trim() : null,
-    items: items ? (items.getAttribute('data-content') || items.textContent).trim() : field('items'),
-    quantity: field('quantity'),
-    department: deptRows.length > 1 ? deptRows.slice(1).map(r => r.innerText.replace(/\\s+/g, ' ').trim()).join(', ') : null,
-    start: (c.querySelector('span.start_date') || {}).textContent || null,
-    end: (c.querySelector('span.end_date') || {}).textContent || null,
-  };
-})"""
-
-
-def to_tender(card: dict, category: str, sub: str, keyword: str) -> dict:
-    """A GeM card in the NIC sync's tender shape (the webhook receivers read these keys)."""
-    bid = card["bid_no"]
+def to_tender(doc: dict, sub: str, word: str) -> dict:
+    """A bid of the list in the NIC sync's tender shape. A reverse auction (GEM/yyyy/R/...) goes under its bid's number."""
+    number = str(_one(doc, "b_bid_number") or "")
+    auction = "/R/" in number
+    bid = str(_one(doc, "b_bid_number_parent") or number) if auction else number
+    bid_id = _one(doc, "b_id_parent") if auction else _one(doc, "b_id")
+    items, quantity = _one(doc, "bd_category_name", "b_category_name"), _one(doc, "b_total_quantity")
+    brief = f"{items} | quantity - {quantity}" if quantity is not None else items
     return {
-        "category": category, "sub_category": sub, "keyword": keyword, "source": "GeM",
-        "reference_no": bid, "id": bid, "href": urljoin(GEM_PORTAL, card["href"]) if card.get("href") else None,
-        "Tender ID": bid,
-        "RA No": card.get("ra_no"),
-        "Tender Title": card.get("items"),
-        "Work Description": card.get("items"),
-        "Quantity": card.get("quantity"),
-        "Organisation Chain": card.get("department"),
-        "Published Date": (card.get("start") or "").strip() or None,
-        "Bid Submission End Date": (card.get("end") or "").strip() or None,
+        "category": "Manufacturing", "sub_category": sub, "keyword": word, "source": "GeM",
+        "reference_no": bid, "id": bid, "bid_id": bid_id,
+        "href": f"{GEM_PORTAL}/showbidDocument/{bid_id}" if bid_id else None,
+        "Tender ID": bid, "RA No": number if auction else None,
+        "Tender Title": items, "Work Description": brief,
+        "Quantity": None if quantity is None else str(quantity),
+        "Organisation Chain": "||".join(str(v) for v in (_one(doc, "ba_official_details_deptName"), _one(doc, "ba_official_details_minName")) if v),
+        "Published Date": _when(doc, "final_start_date_sort"),
+        "Bid Submission End Date": _when(doc, "final_end_date_sort"),
         "Tenders Documents": [],
     }
 
 
-def _download_pdf(page, tender: dict) -> list[dict]:
-    """The bid PDF behind the bid-no link, uploaded to S3. [] if it could not be had (the tender is still sent)."""
+def _documents(site: GemSite, tender: dict) -> list[dict]:
+    """The bid PDF on S3. One already there from an earlier run is not downloaded again. [] if it could not be had."""
     from .lib.file_storage import file_storage
 
-    if not tender["href"]:
+    if not tender["bid_id"]:
         return []
+    name = f"{tender['reference_no'].replace('/', '-')}.pdf"
     try:
-        resp = page.request.get(tender["href"], timeout=60000)
-        body = resp.body() if resp.ok else b""
-        if len(body) < 100 or not body.startswith(b"%PDF"):
-            logger.info("GeM %s: no PDF (HTTP %s, %s bytes)", tender["reference_no"], resp.status, len(body))
+        kept = file_storage.find(name, reference_no=tender["reference_no"])
+        if kept:
+            return [{"type": "Tender Document", "name": name, "size_kb": str(round(kept["size"] / 1024)), "url": kept["url"]}]
+        body = site.pdf(tender["bid_id"])
+        if not body:
             return []
-        name = f"{tender['reference_no'].replace('/', '-')}.pdf"
-        path = os.path.join(settings.TENDER_PARSING_TEMP_DIR or tempfile.gettempdir(), name)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        folder = settings.TENDER_PARSING_TEMP_DIR or tempfile.gettempdir()
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name)
         with open(path, "wb") as f:
             f.write(body)
         try:
-            s3 = file_storage.upload(path, reference_no=tender["reference_no"])
+            url = file_storage.upload(path, reference_no=tender["reference_no"])["url"]
         finally:
             os.remove(path)
-        return [{"type": "Tender Document", "name": name, "size_kb": str(round(len(body) / 1024)), "url": s3["url"]}]
+        return [{"type": "Tender Document", "name": name, "size_kb": str(round(len(body) / 1024)), "url": url}]
     except Exception as e:  # a PDF is a bonus: never lose the tender for it
-        logger.warning("GeM %s: PDF download failed: %s", tender["reference_no"], e)
+        logger.warning("GeM %s: PDF not stored: %s", tender["reference_no"], e)
         return []
 
 
-def _first_bid(page) -> str | None:
-    link = page.locator("a.bid_no_hover").first
-    return link.inner_text().strip() if link.count() else None
-
-
-def _wait_list(page, before: str | None = None) -> None:
-    """Wait until the list shows bids (and, after a click, other bids than `before`) or says there are none."""
-    deadline = time.monotonic() + PAGE_WAIT_MS / 1000
-    while time.monotonic() < deadline:
-        first = _first_bid(page)
-        if first and first != before:
-            return
-        if "No data found" in page.locator("body").inner_text():
-            return
-        time.sleep(0.5)
-    raise TimeoutError("GeM bid list did not load")
-
-
-def _search(page, keyword: str) -> None:
-    page.goto(LIST_URL, wait_until="networkidle", timeout=60000)
-    page.locator("#searchBid").fill(keyword, timeout=20000)
-    page.locator("#searchBidRA").click()
-    _wait_list(page)
-    before = _first_bid(page)
-    sort = page.locator("#Bid-Start-Date-Latest")
-    if sort.count():
-        page.locator("#currentSort").click()
-        sort.click()
-        _wait_list(page, before)
-        time.sleep(1)  # the list is drawn again once more after the sort
-
-
-def _keyword(page, item: dict, dates: set[date], seen: set[str]) -> None:
-    """Add every bid of this keyword that started in the window to item["tenders"]."""
-    _search(page, item["keyword"])
-    oldest = min(dates)
-    for _ in range(MAX_PAGES):
-        cards = page.evaluate(_CARDS_JS)
-        for card in cards:
-            d = start_date(card.get("start"))
-            if d not in dates:
-                item["out_of_range"] = item.get("out_of_range", 0) + 1
-                continue
-            if card["bid_no"] in seen or is_excluded(card.get("items") or ""):
-                continue
-            seen.add(card["bid_no"])
-            tender = to_tender(card, item["category"], item["sub_category"], item["keyword"])
-            tender["Tenders Documents"] = _download_pdf(page, tender)
-            item["tenders"].append(tender)
-        starts = [start_date(c.get("start")) for c in cards]
-        if not cards or any(d and d < oldest for d in starts):
-            return  # latest first: the rest of the list is older than the window
-        nxt = page.locator("#light-pagination a.next")
-        if not nxt.count():
-            return
-        before = _first_bid(page)
-        nxt.click()
-        _wait_list(page, before)
-
-
-def scrape(headless: bool = True, days: int = 0, only_keyword: str | None = None) -> list[dict]:
-    """One item per keyword: {portal, category, sub_category, keyword, tenders, error, out_of_range}.
-    A keyword that fails is tried once more in a fresh tab."""
-    from playwright.sync_api import sync_playwright
-
-    from .lib.browser import detect_chrome_path
-
-    dates = published_window(days)
-    items = [{"portal": GEM_PORTAL, "category": c, "sub_category": s, "keyword": k, "tenders": [], "error": None}
-             for c, subs in GEM_CATEGORY_CONFIG.items() for s, cfg in subs.items() for k in cfg["keywords"]
-             if not only_keyword or k.lower() == only_keyword.lower()]
-    seen: set[str] = set()
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(
-            executable_path=os.environ.get("CHROME_PATH") or detect_chrome_path(), headless=headless,
-            args=["--disable-blink-features=AutomationControlled", "--disable-features=ChromeWhatsNewUI"])
+# ---------------------------------------------------------------- one job
+def scrape(closing: tuple[date, date], deadline: float | None = None, site: GemSite | None = None, documents=_documents) -> tuple[list[dict], date | None]:
+    """(one item per closing day read, the first day left over). Day by day, nearest first; the time limit is looked at
+    between days, so a job always finishes at least one day and what it hands on is whole days."""
+    site, items, day = site or GemSite(), [], closing[0]
+    while day <= closing[1]:
+        if deadline is not None and items and time.monotonic() > deadline:
+            return items, day
+        # the last window is open ended: one item for all of it, few bids close that far away
+        until = closing[1] if (closing[1] - day).days > 31 else day
+        item = {"portal": GEM_PORTAL, "day": day, "tenders": [], "error": None}
+        items.append(item)
+        seen: set[str] = set()
         try:
-            for item in items:
-                for attempt in (1, 2):
-                    page = browser.new_page()
-                    kept = {t["reference_no"] for t in item["tenders"]}
-                    try:
-                        _keyword(page, item, dates, seen)
-                        item["error"] = None
+            for sub, word in SEARCHES:
+                page, read, found = 1, 0, 1
+                while read < found:
+                    found, docs = site.bids(word, (day, until), page)
+                    if not docs:
                         break
-                    except Exception as e:
-                        item["error"] = f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
-                        logger.warning("GeM %s: %s (attempt %s)", item["keyword"], item["error"], attempt)
-                        # bids read in the failed try stay; the retry only adds the ones it had not reached
-                        seen.update(t["reference_no"] for t in item["tenders"] if t["reference_no"] not in kept)
-                    finally:
-                        page.close()
-                logger.info("GeM %s > %s: %s tenders", item["sub_category"], item["keyword"], len(item["tenders"]))
-        finally:
-            browser.close()
-    return items
+                    read, page = read + len(docs), page + 1
+                    for doc in docs:
+                        tender = to_tender(doc, sub, word)
+                        ref, brief = tender["reference_no"], tender["Tender Title"]
+                        if not ref or ref in seen or not our_items(brief) or is_excluded(brief or ""):
+                            continue
+                        seen.add(ref)
+                        tender["Tenders Documents"] = documents(site, tender)
+                        item["tenders"].append(tender)
+        except GemError as e:  # what was read is kept and sent
+            item["error"] = str(e)
+        logger.info("GeM closing %s: %s bids of ours%s", day, len(item["tenders"]), f", {item['error']}" if item["error"] else "")
+        day = until + timedelta(days=1)
+    return items, None
+
+
+def split_days(start: date, end: date, parts: int) -> list[tuple[date, date]]:
+    """The days left over, shared out between `parts` new jobs, nearest closing dates first."""
+    days = (end - start).days + 1
+    if days > 31:  # the open-ended last window is one search, not worth splitting
+        return [(start, end)]
+    size = -(-days // max(1, min(parts, days)))
+    return [(start + timedelta(days=i), min(end, start + timedelta(days=i + size - 1))) for i in range(0, days, size)]
+
+
+def run(client_id: str | None, job) -> list[dict]:
+    """One GeM job: read, send one webhook per closing day, return the jobs for the days not reached."""
+    from . import dispatch
+
+    closing = (max(job.closing_from, today_ist()), job.closing_to)
+    items, left = scrape(closing, time.monotonic() + job.split_minutes * 60)
+    for it in items:
+        with dispatch.job_events("nic.synced", client_id, type="NIC_SYNC", portal=GEM_PORTAL) as outcome:
+            if it["error"]:
+                logger.warning("GeM closing %s: %s", it["day"], it["error"])
+            # bids already read are sent as found even when GeM stopped answering half way: a failed event is only logged
+            if it["error"] and not it["tenders"]:
+                outcome.fail(it["error"], [])
+            else:
+                outcome.succeed(it["tenders"])
+    if left is None:
+        return []
+    return [{"client_id": client_id, "closing_from": a.isoformat(), "closing_to": b.isoformat(),
+             "split_minutes": job.split_minutes, "parts": job.parts} for a, b in split_days(left, closing[1], job.parts)]

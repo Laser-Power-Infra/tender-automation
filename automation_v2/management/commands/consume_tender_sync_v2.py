@@ -7,7 +7,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 
 from automation_v2 import nic_sync
-from automation_v2.consume import get_channel, run_keeping_alive
+from automation_v2.consume import get_channel, publish_jobs, run_keeping_alive
 from automation_v2.dispatch import client_id_from
 from automation_v2.schemas import sync_adapter
 
@@ -29,7 +29,9 @@ def on_message(ch, method, _properties, body: bytes) -> None:
     try:
         # the scrape runs in a thread so heartbeats keep going; ack after it, so prefetch=1 holds the next job back.
         # A worker killed mid-scrape gets the job redelivered (keywords already sent are sent again).
-        run_keeping_alive(ch.connection, lambda: nic_sync.run(client_id, job.portals, job.days))
+        job.split_minutes = job.split_minutes or settings.V2_SYNC_SPLIT_MINUTES
+        more = run_keeping_alive(ch.connection, lambda: nic_sync.run_part(client_id, job))
+        publish_jobs(ch, method.routing_key, more)  # before the ack: what is left is never lost
         logger.info("Sync done client_id=%s", client_id)
     except Exception:
         logger.exception("Sync failed client_id=%s", client_id)

@@ -95,7 +95,7 @@ def _v2_org_tenders(page, rows, total, dates, seen, item) -> None:
         raise
 
 
-def _v2_untitled(page, portal, dates, seen, finish, extract_and_upload) -> None:
+def _v2_untitled(page, portal, dates, seen, finish, extract_and_upload, split=None) -> None:
     """New-format portal: the organisation list (search with no filter = every organisation), then each
     organisation's tenders: its tender count opens them behind a captcha box, Back returns to the same page."""
     def search():
@@ -147,12 +147,14 @@ def _v2_untitled(page, portal, dates, seen, finish, extract_and_upload) -> None:
                 log(f"ERROR UNTITLED > {why(e)}")
         return False
 
-    step, orgs, total, read, done, failed, found = "search", [], 0, 0, set(), 0, 0
+    step, orgs, total, read, done, failed, found = "search", [], 0, 0, set(split.done if split else ()), 0, 0
     retried, held = set(), None  # organisations given a second try; the item of the one waiting for it
     orgs, total = search()
     read = len(orgs)
     ORGS_SEARCHED[portal] = total
     while True:
+        if split and held is None and split.stop(done):
+            return
         org = next((o for o in orgs if o["orgName"] not in done), None)
         if org is None:  # this page is finished
             if not total or read >= total:
@@ -197,7 +199,20 @@ def _v2_untitled(page, portal, dates, seen, finish, extract_and_upload) -> None:
             return
 
 
-def scrape_untitled(portal: str, headless: bool = False, on_org=None, days: int = 0) -> list[dict]:
+class Split:
+    """The organisation walk's time limit. `done` starts with the organisations earlier jobs searched and ends with all
+    searched so far; `left` says the limit was reached before the last one. At least one is searched per job."""
+
+    def __init__(self, deadline: float, done=()):
+        self.deadline, self.start, self.done, self.left = deadline, len(set(done)), set(done), False
+
+    def stop(self, done: set) -> bool:
+        self.done = set(done)
+        self.left = len(self.done) > self.start and time.monotonic() > self.deadline
+        return self.left
+
+
+def scrape_untitled(portal: str, headless: bool = False, on_org=None, days: int = 0, split: Split | None = None) -> list[dict]:
     """One item per organisation with untitled tenders (or an error): {portal, organisation, tenders, error}.
     Portal-level failure -> a single item with organisation None. `on_org(item)` is called as each finishes."""
     _use_v2_lib()
@@ -238,7 +253,7 @@ def scrape_untitled(portal: str, headless: bool = False, on_org=None, days: int 
             if new_ui:
                 page.set_default_timeout(V2_TIMEOUT)
                 try:
-                    _v2_untitled(page, portal, dates, seen, finish, extract_and_upload)
+                    _v2_untitled(page, portal, dates, seen, finish, extract_and_upload, split)
                 except Exception as e:  # e.g. the search captcha never solved: what was sent so far stays sent
                     err = f"organisation flow stopped: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
                     log(f"ERROR UNTITLED: {err}")
@@ -246,7 +261,13 @@ def scrape_untitled(portal: str, headless: bool = False, on_org=None, days: int 
                 browser.close()
                 return items
             ORGS_SEARCHED[portal] = len(orgs)
+            searched = set(split.done if split else ())
             for oi, (name, href) in enumerate(orgs, 1):
+                if name in searched:
+                    continue
+                if split and split.stop(searched):
+                    break
+                searched.add(name)
                 item = {"portal": portal, "organisation": name, "tenders": [], "error": None}
                 try:
                     page.goto(href)

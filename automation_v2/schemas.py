@@ -3,9 +3,10 @@
 Unknown keys (client_id, gemId, tenderId, sender, ...) are ignored, so the routing
 key never reaches business logic.
 """
+from datetime import date
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, model_validator
 
 
 class FetchJob(BaseModel):
@@ -38,8 +39,30 @@ class SyncJob(BaseModel):
     """NIC scrape job from V2_SYNC_QUEUE: {"client_id": ..., "portals": ["https://etender.up.nic.in", ...], "days": 2}."""
     portals: list[Annotated[str, Field(pattern=r"^https?://")]] = Field(min_length=1)
     days: int = Field(default=0, ge=0)  # older days to include besides today; missing/0 = today only
+    # A job that reaches split_minutes hands what is left to `parts` new jobs, so no search holds up the others.
+    split_minutes: int | None = Field(default=None, ge=2, le=25)  # RabbitMQ takes a job back after 30 minutes
+    parts: int = Field(default=3, ge=1, le=8)
+    # Set on the jobs a split makes: one flow of one portal, and what of it is still to do.
+    flow: Literal["keywords", "organisations"] | None = None
+    keywords: list[tuple[str, str, str]] | None = None  # (category, sub-category, keyword)
+    done: list[str] = []  # organisations already searched
+
+
+class GemSyncJob(BaseModel):
+    """GeM job from V2_GEM_QUEUE: the bids whose due date of submission is in this window, both days included."""
+    closing_from: date
+    closing_to: date
+    split_minutes: int = Field(default=10, ge=2, le=25)
+    parts: int = Field(default=2, ge=1, le=8)
+
+    @model_validator(mode="after")
+    def _in_order(self):
+        if self.closing_to < self.closing_from:
+            raise ValueError("closing_to is before closing_from")
+        return self
 
 
 fetch_adapter = TypeAdapter(Annotated[Union[FetchJob, NicFetchJob], Field(discriminator="type")])
 sync_adapter = TypeAdapter(SyncJob)
+gem_sync_adapter = TypeAdapter(GemSyncJob)
 parse_adapter = TypeAdapter(Annotated[Union[FileParseJob, CostingParseJob], Field(discriminator="type")])
