@@ -53,7 +53,11 @@ _NOT_OURS = re.compile(
 _OURS = re.compile(
     r"\bxlpe\b|\b7098\b|\b1554\b|\barmou|\bacsr\b|\baaac\b|\bal-?59\b|\bhtls\b|\bcovered conductor|\bover ?head\b.*\bconductor|\bconductors?\b.*\bover ?head\b"
     r"|\b(power|control|signal\w*|service|aerial|bunched|abc?|ht|lt|ug|under ?ground|high tension|low tension|alumin\w*|\d+(\.\d+)? ?kv)\b[^,]*\bcables?\b"
-    r"|\bcables?\b[^,]*\b(alumin\w*|\d+(\.\d+)? ?kv|under ?ground|aerial|bunched)\b", re.I)
+    r"|\bcables?\b[^,]*\b(alumin\w*|\d+(\.\d+)? ?kv|under ?ground|aerial|bunched)\b"
+    # conductors written out in full, as GeM's category names do: ACSR, AAAC, IS 398
+    r"|\balumin\w* conductors?,? (galvani[sz]ed )?steel reinforced|\ball alumin\w* alloy conductors?|\bis ?:? ?398\b"
+    # a cable named only by its size: "Cable 4 core 25 sqmm", "3.5 Core 300 Sq mm LT cable"
+    r"|\b\d+(\.\d+)? ?(c|cores?)\b[^,]*\bcables?\b|\bcables?\b[^,]*\b(\d+(\.\d+)? ?(c|cores?)\b|sq\.? ?mm|mm2)", re.I)
 
 
 def our_items(text: str | None) -> bool:
@@ -192,8 +196,11 @@ def scrape(closing: tuple[date, date], deadline: float | None = None, site: GemS
         item = {"portal": GEM_PORTAL, "day": day, "tenders": [], "error": None}
         items.append(item)
         seen: set[str] = set()
-        try:
-            for sub, word in SEARCHES:
+        errors: list[str] = []
+        for sub, word in SEARCHES:
+            # one word GeM did not answer for does not cost the others: before, a failed "cable" search skipped the
+            # conductor words for the whole day
+            try:
                 page, read, found = 1, 0, 1
                 while read < found:
                     found, docs = site.bids(word, (day, until), page)
@@ -210,8 +217,9 @@ def scrape(closing: tuple[date, date], deadline: float | None = None, site: GemS
                         seen.add(ref)
                         tender["Tenders Documents"] = documents(site, tender)
                         item["tenders"].append(tender)
-        except GemError as e:  # what was read is kept and sent
-            item["error"] = str(e)
+            except GemError as e:  # what was read is kept and sent
+                errors.append(str(e))
+        item["error"] = "; ".join(errors) or None
         logger.info("GeM closing %s: %s bids of ours%s", day, len(item["tenders"]), f", {item['error']}" if item["error"] else "")
         day = until + timedelta(days=1)
     return items, None

@@ -23,7 +23,11 @@ for text in ("XLPE Cable for Working Voltage up to and Including 1.1 KV Marked T
              "4 Core X10 SQ MM PVC INSULATED ARMOU", "LOW TENSION ARMOUED UG CABLE OF SIZE 25 SQ. MM X 3 1/2 CORE",
              "4C 35 sqmm XLPE Aluminium Cable", "ACSR DOG CONDUCTOR", "55 SQ.MM. AAAC XLPE covered conductor",
              "Aluminium Conductors For Overhead Transmission Purposes (V2)", "33kV XLPE Power Cable",
-             "LED Batten Light (V2),PVC Insulated Electric Cables Marked To IS 1554 (Part 1)", "acsr conductor weasel"):
+             "LED Batten Light (V2),PVC Insulated Electric Cables Marked To IS 1554 (Part 1)", "acsr conductor weasel",
+             # written out in full, or named only by size (28-Dec-26: these were dropped)
+             "Aluminium Conductor Galvanised Steel Reinforced For Extra High Voltage (400 KV) And Above",
+             "All Aluminium Alloy Conductors", "Bare Conductor as per IS 398 (Part 2)",
+             "Cable 4 core 25 sqmm", "3.5 Core 300 Sq mm cable", "CABLE 3X95 MM2 AL"):
     assert gem_sync.our_items(text), text
 # not ours: accessories, other kinds, and GeM's loose matches
 for text in ("Cable Joint Kit Suitable for Cables Up to and Including 33 kV (V2)", "4 Bolt Jumper cone for ACSR Moose",
@@ -79,6 +83,17 @@ for n in range(1, 16):  # every day once, none twice, never more jobs than asked
         got = gem_sync.split_days(D, D + timedelta(days=n - 1), parts)
         days = [a + timedelta(days=i) for a, b in got for i in range((b - a).days + 1)]
         assert days == [D + timedelta(days=i) for i in range(n)] and len(got) <= parts, (n, parts, got)
+
+# a word GeM does not answer for costs only that word: the conductor words still run that day
+class HalfDead(Site):
+    def bids(self, word, closing, page):
+        if word == "cable":
+            raise gem_sync.GemError("no answer for cable")
+        return super().bids(word, closing, page)
+
+
+items, _ = gem_sync.scrape((D, D), site=HalfDead(), documents=none)
+assert len(items[0]["tenders"]) == 1 and "cable" in items[0]["error"], items
 
 # the open-ended window is one search
 site = Site()
