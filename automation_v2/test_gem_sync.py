@@ -147,4 +147,76 @@ try:
 except gem_sync.GemError:
     pass
 
+
+# a list page without the token (the office server, 28 to 30-Dec-26): the browser takes over, for the PDF too, and is closed
+class NoToken(Http):
+    def get(self, url, timeout):
+        return SimpleNamespace(ok=True, status_code=200, text="<title>x</title>")
+
+
+class Browser:
+    made = []
+
+    def __init__(self, html='<script>var x = {"csrf_bd_gem_nk": "def456"}</script>'):
+        self.html, self.posts, self.closed = html, [], False
+        Browser.made.append(self)
+
+    def open(self):
+        return 200, self.html
+
+    def post(self, path, data):
+        self.posts.append((path, data))
+        return json.dumps({"code": 200, "response": {"response": {"numFound": 1, "docs": [doc(1)]}}})
+
+    def get(self, path):
+        return b"%PDF-1.7" if path == "/showbidDocument/1" else b"<html>"
+
+    def close(self):
+        self.closed = True
+
+
+http = NoToken([])
+site = gem_sync.GemSite(http, pause=0, browser=Browser)
+assert site.bids("cable", (D, D), 1)[0] == site.bids("XLPE", (D, D), 1)[0] == 1 and not http.posts
+assert len(Browser.made) == 1 and [d["csrf_bd_gem_nk"] for _, d in Browser.made[0].posts] == ["def456", "def456"]
+assert site.pdf(1) == b"%PDF-1.7" and site.pdf(2) == b""
+site.close()
+assert Browser.made[0].closed and site.browser is None
+# no token there either: the error says what GeM showed, without the page's scripts
+try:
+    gem_sync.GemSite(NoToken([]), pause=0, browser=lambda: Browser("<script>var a</script><h1>Site under maintenance</h1>")).bids("cable", (D, D), 1)
+    raise AssertionError("no token anywhere is an error")
+except gem_sync.GemError as e:
+    assert "it shows: Site under maintenance" in str(e), e
+
+
+# a page that never opens is tried in full once, then once a word; a search that fails leaves the next word all its tries
+tries = []
+site = gem_sync.GemSite(NoToken([]), pause=0, browser=lambda: tries.append(1) or Browser("<h1>Closed</h1>"))
+for word in ("cable", "XLPE"):
+    try:
+        site.bids(word, (D, D), 1)
+        raise AssertionError("closed is an error")
+    except gem_sync.GemError:
+        pass
+assert site.shut and len(tries) == 1  # one browser, kept
+site = gem_sync.GemSite(Http(["<html>"] * 9), pause=0)
+try:
+    site.bids("cable", (D, D), 1)
+except gem_sync.GemError:
+    pass
+assert not site.shut and len(site.http.posts) == gem_sync.TRIES
+
+
+# a browser that does not start is an answer too, not a crash
+def no_browser():
+    raise RuntimeError("no Chromium")
+
+
+try:
+    gem_sync.GemSite(NoToken([]), pause=0, browser=no_browser).bids("cable", (D, D), 1)
+    raise AssertionError("no browser is an error")
+except gem_sync.GemError as e:
+    assert "no Chromium" in str(e), e
+
 print("gem_sync: all checks passed")

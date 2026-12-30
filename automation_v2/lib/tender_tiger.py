@@ -1,7 +1,8 @@
 """No DB code."""
 import logging
+import re
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
 from django.conf import settings
 from .browser import detect_chrome_path
 from .zip_utils import extract_and_upload
@@ -12,14 +13,25 @@ def _tiger_login(page, email: str, password: str) -> bool:
     print(f"[Tiger] Navigating to login page...")
     page.goto(
         "https://www.tendertiger.com/User/Account?login",
-        wait_until="networkidle",
+        wait_until="domcontentloaded",
         timeout=30000,
     )
-    page.locator('input[name="Email"]').fill(email)
-    page.locator('input[name="Password"]').fill(password)
-    page.locator("#btnlogin").click()
-    page.wait_for_timeout(5000)
-    return "dashboard" in page.url.lower()
+    # Since Dec-26 the page holds two login forms, its own and a pop-up's, both with Email and Password: only its own is used.
+    form = page.locator("#frmUserLogin")
+    form.locator('input[name="Email"]').wait_for(state="visible", timeout=15000)
+    form.locator('input[name="Password"]').wait_for(state="visible", timeout=15000)
+    page.wait_for_timeout(2000)  # the page's scripts take the click
+    form.locator('input[name="Email"]').fill(email)
+    form.locator('input[name="Password"]').fill(password)
+    form.locator("#btnlogin").click()
+    try:
+        # a good login goes to the dashboard, for some subscriptions to the home page
+        page.wait_for_url(re.compile(r"/(dashboard|home)/", re.I), wait_until="domcontentloaded", timeout=30000)
+        return True
+    except PlaywrightTimeout:
+        said = page.locator("#dv_errorsmsg")
+        logger.error("[Tiger] login not accepted, the page says: %s", said.first.inner_text() if said.count() else "nothing")
+        return False
 
 
 def login_tiger(email: str, password: str, reference_no: str) -> dict:
