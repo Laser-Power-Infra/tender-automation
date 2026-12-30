@@ -46,12 +46,13 @@ services:
     networks:
       - infra
 
-  # GeM's open bids by closing date, on a queue of its own (automation_v2/gem_sync.py). Plain HTTP, no browser.
+  # GeM's open bids by closing date, on a queue of its own (automation_v2/gem_sync.py). Plain HTTP, else one browser each.
   automation-v2-gem:
     image: ghcr.io/laser-power-infra/django-worker:${APP_VERSION:-latest}
     command: python manage.py consume_gem_sync_v2
     environment:
       DJANGO_SETTINGS_MODULE: config.settings_v2
+      CHROME_PATH: /usr/bin/chromium  # the list page is opened in a browser when plain HTTP does not get it
     restart: unless-stopped
     env_file:
       - .env.production

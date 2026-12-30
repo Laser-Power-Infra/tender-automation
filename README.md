@@ -136,7 +136,7 @@ behind the NIC portals or holds them up. One job is one window of **closing date
 ```
 
 The dashboard sends four a day: 0-6, 7-13, 14-28 and 29+ days from today. `automation_v2/gem_sync.py` reads the site's own
-list data (plain HTTP, no browser, no login, one call a second), day by day, nearest first. GeM's search is loose, so
+list data (no login, one call a second; plain HTTP, or Chromium when GeM's page comes without its form token), day by day, nearest first. GeM's search is loose, so
 `our_items` keeps only bids that name a cable or conductor of ours; the relevance check judges them afterwards.
 
 Webhooks are the NIC ones, one per closing day, with `portal` = `https://bidplus.gem.gov.in` and `source: "GeM"`. Reverse
