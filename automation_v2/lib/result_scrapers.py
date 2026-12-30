@@ -55,9 +55,17 @@ def _click_tenders_download(page) -> Path:
 
 # --- Tender247 ---
 
+def _refuse_block_page(page) -> None:
+    """Tender247's protection page ("Just a moment...") in place of the login: said as it is. It is not worked around."""
+    if re.search(r"just a moment|attention required|access denied", page.title(), re.I):
+        raise RuntimeError(f"Tender247 shows its protection page to automatic programs, not the login (page title: {page.title()!r})")
+
+
 def _tender247_login(page, email: str, password: str) -> bool:
     print("[Tender247Result] Navigating to https://www.tender247.com/auth/tender ...")
     page.goto("https://www.tender247.com/auth/tender", timeout=50000)
+    page.wait_for_timeout(3000)
+    _refuse_block_page(page)
     try:
         page.locator("input[name='emailId']").first.wait_for(state="visible", timeout=3000)
     except Exception:
@@ -287,6 +295,12 @@ def _download(login, steps, email: str, password: str, name: str, **page_opts) -
             for click in clicks:
                 click(page)
             return download(page)
+        except Exception as e:
+            try:
+                where = f"{page.url} {page.title()!r}"
+            except Exception:
+                where = "page not open"
+            raise RuntimeError(f"{name}: {type(e).__name__}: {e} [on {where}]") from e  # the webhook carries where it stopped
         finally:
             browser.close()
 
