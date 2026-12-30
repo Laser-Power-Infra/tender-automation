@@ -13,4 +13,6 @@ WEBHOOK_EVENTS: dict[str, str] = {
     "result.synced_failed": "Tender results could not be scraped",
     "nic.synced_success": "NIC portal tenders scraped for one keyword (data.result = tender array)",
     "nic.synced_failed": "NIC portal keyword could not be scraped",
+    "docket.tracked_success": "Courier docket tracked (data.result.status = where the parcel is)",
+    "docket.tracked_failed": "Courier docket could not be tracked",
 }

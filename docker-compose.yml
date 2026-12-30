@@ -1,5 +1,5 @@
 services:
-  # Running: automation-v2-api, automation-v2-tasks (x2), automation-v2-parsing, automation-v2-sync (x3), automation-v2-gem (x2), automation-v2-result-schedule. Others disabled.
+  # Running: automation-v2-api, automation-v2-tasks (x2), automation-v2-parsing, automation-v2-sync (x3), automation-v2-gem (x2), automation-v2-docket, automation-v2-result-schedule. Others disabled.
 
   # # automation-v2: stateless workers + webhook registration. Only DB is AUTOMATION_V2_DATABASE_URL.
   automation-v2-tasks:
@@ -50,6 +50,18 @@ services:
   automation-v2-gem:
     image: ghcr.io/laser-power-infra/django-worker:${APP_VERSION:-latest}
     command: python manage.py consume_gem_sync_v2
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings_v2
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    networks:
+      - infra
+
+  # Courier dockets for GMD quotation, on a queue of their own (automation_v2/docket_track.py): India Post's site in a browser
+  automation-v2-docket:
+    image: ghcr.io/laser-power-infra/django-worker:${APP_VERSION:-latest}
+    command: python manage.py consume_docket_tracking_v2
     environment:
       DJANGO_SETTINGS_MODULE: config.settings_v2
     restart: unless-stopped

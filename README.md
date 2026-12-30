@@ -11,6 +11,7 @@ Running services (`docker-compose.yml`, deployed by GitHub Actions on every push
 | `automation-v2-tasks` (x2) | `automation-v2:tasks` | download jobs (`file.fetched_*`) |
 | `automation-v2-parsing` | `automation-v2:parsing` | parsing jobs (`file.parsed_*`) |
 | `automation-v2-sync` | `automation-v2:sync` | NIC portal sync (`nic.synced_*`), see below |
+| `automation-v2-docket` | `automation-v2:docket-tracking` | courier docket tracking (`docket.tracked_*`), see below |
 | `automation-v2-api` | - | HTTP API on port 4122 |
 
 Webhook format, signatures and the other job payloads: [docs/automation-v2-webhook-events.md](docs/automation-v2-webhook-events.md).
@@ -141,6 +142,31 @@ list data (plain HTTP, no browser, no login, one call a second), day by day, nea
 
 Webhooks are the NIC ones, one per closing day, with `portal` = `https://bidplus.gem.gov.in` and `source: "GeM"`. Reverse
 auctions are left out. A bid PDF already on S3 is not downloaded again.
+
+## Docket tracking
+
+Where a couriered parcel is, for GMD quotation's PBG courier slips. Queue `automation-v2:docket-tracking`, worker
+`automation-v2-docket`. One job is one docket, and it sends one `docket.tracked_*` webhook:
+
+```json
+{"client_id": "whk_...", "docketNo": "EY808951410IN", "serviceType": "India Post"}
+```
+
+`serviceType` picks the courier's tracker (`TRACKERS` in `automation_v2/docket_track.py`); capitals and spaces do not
+matter. Only India Post has one so far: `automation_v2/docket_tracking/indiapost.py` opens indiapost.gov.in in a browser,
+reads the CAPTCHA with ddddocr (5 tries) and takes the tracking data from the site's own answer. `data.result.status` is
+one of `Booked`, `In Transit`, `Out for Delivery`, `Delivered`, `Returned`. A docket with no status yet, a courier with
+no tracker and a site that cannot be read all come as `docket.tracked_failed` with the reason in `data.error`; the job is
+not tried again, so the sender asks again later.
+
+By hand, without the queue or a webhook:
+
+```powershell
+uv run python -m automation_v2.docket_tracking.indiapost EY808951410IN
+```
+
+A new courier is a new file in `automation_v2/docket_tracking/` with the same `track(numbers, headless)` and one line
+in `TRACKERS`.
 
 ## No search runs long
 

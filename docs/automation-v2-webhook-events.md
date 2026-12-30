@@ -29,6 +29,7 @@ Notes:
 |---|---|---|
 | `consume_tender_tasks_v2` | `automation-v2:tasks` (`V2_TASKS_QUEUE`) | `file.fetched` |
 | `consume_tender_parsing_v2` | `automation-v2:parsing` (`V2_PARSING_QUEUE`) | `file.parsed` |
+| `consume_docket_tracking_v2` | `automation-v2:docket-tracking` (`V2_DOCKET_QUEUE`) | `docket.tracked` (section 6.6) |
 
 ---
 
@@ -95,6 +96,8 @@ Rules for these fields:
 | `file.parsed_failed` | The download or parse failed, the payload was invalid, or the job crashed. |
 | `result.synced_success` | Today's tender results were scraped from one source (section 6.5). |
 | `result.synced_failed` | The result scrape for one source failed (login, download, missing columns, missing credentials). |
+| `docket.tracked_success` | A courier docket was tracked and has a status (section 6.6). |
+| `docket.tracked_failed` | The docket has no status yet, its courier has no tracker, or the courier's site could not be read. |
 
 These names are fixed. Match on them exactly.
 
@@ -569,6 +572,45 @@ automation-v2 has no tender DB, so rows are **not** filtered or applied. The leg
 ```
 
 Typical `error` values: `RuntimeError: ... login failed`, `RuntimeError: Tenders excel not captured: ...`, `ValueError: missing columns, headers=[...]`, `ValueError: TENDER_TIGER_EMAIL and TENDER_TIGER_PASSWORD must be configured`, Playwright `TimeoutError: ...`.
+
+### 6.6 `docket.tracked_*`: courier docket tracking
+
+Queue `automation-v2:docket-tracking`. One job is one docket and sends one event. This payload has no `type` and no
+`referenceNo`, and `client_id` is required: a job without it is dropped.
+
+```json
+{"client_id": "whk_3f9a21c0b7e4d5a6", "docketNo": "EY808951410IN", "serviceType": "India Post"}
+```
+
+| Field | Notes |
+|---|---|
+| `docketNo` | The courier's consignment number. Spaces and small letters are accepted. |
+| `serviceType` | The courier. Only `India Post` has a tracker so far; capitals, spaces and `_` do not matter. |
+
+`data.docketNo` and `data.serviceType` come back exactly as sent. `data.result.status` is one of `Booked`, `In Transit`,
+`Out for Delivery`, `Delivered`, `Returned`.
+
+```json
+{
+  "id": "evt_b5c6d7e8f90a1b2c3d4e5f6071829304",
+  "event": "docket.tracked_success",
+  "created_at": "2026-12-30T10:11:11.717204+00:00",
+  "data": {"docketNo": "EY808951410IN", "serviceType": "India Post", "result": {"status": "Delivered"}, "error": null}
+}
+```
+
+```json
+{
+  "id": "evt_c6d7e8f90a1b2c3d4e5f607182930415",
+  "event": "docket.tracked_failed",
+  "created_at": "2026-12-30T10:11:21.726117+00:00",
+  "data": {"docketNo": "bad number!", "serviceType": "India Post", "result": null, "error": "ValueError: not a consignment number"}
+}
+```
+
+A failed job is not tried again; publish it again later. Typical `error` values: `No tracking events yet`,
+`ValueError: no tracker for serviceType 'DTDC'`, `ValueError: not a consignment number`,
+`RuntimeError: CAPTCHA not read in 5 tries`, Playwright `TimeoutError: ...`.
 
 ---
 

@@ -62,7 +62,14 @@ class GemSyncJob(BaseModel):
         return self
 
 
+class DocketJob(BaseModel):
+    """Courier docket from V2_DOCKET_QUEUE: {"client_id": ..., "docketNo": "EY808951410IN", "serviceType": "India Post"}."""
+    docketNo: str = Field(min_length=1)
+    serviceType: str = Field(min_length=1)  # which courier; the trackers are listed in docket_track.TRACKERS
+
+
 fetch_adapter = TypeAdapter(Annotated[Union[FetchJob, NicFetchJob], Field(discriminator="type")])
 sync_adapter = TypeAdapter(SyncJob)
 gem_sync_adapter = TypeAdapter(GemSyncJob)
+docket_adapter = TypeAdapter(DocketJob)
 parse_adapter = TypeAdapter(Annotated[Union[FileParseJob, CostingParseJob], Field(discriminator="type")])
