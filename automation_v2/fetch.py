@@ -14,12 +14,15 @@ from playwright.sync_api import sync_playwright
 from .lib import gem_pdf_downloader as gem, gem_ra_pdf_downloader as ra
 from .lib.file_storage import file_storage
 from .lib.gem_bid_results import find_gem_id_result
+from .lib.gem_linked_docs import download_linked
 from .lib.non_gem_tender_pdf_downloader import login_tender247
 from .lib.tender_tiger import login_tiger
 
 logger = logging.getLogger(__name__)
 
 TENDER_DOCUMENT, BOQ_FILE = "tenderDocument", "BOQ_FILE"
+# ATC, specification, BOQ file of a GeM bid. Not tenderDocument: the dashboard sends each of those to the GeM bid parser
+LINKED_DOCUMENT = "catalogueDocument"
 
 if hasattr(asyncio, "WindowsProactorEventLoopPolicy"):  # same as the legacy worker, for tender247 on Windows
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
@@ -75,7 +78,14 @@ def fetch_gem(job) -> dict:
     path, _ = _search_and_download(job.referenceNo, gem, gem.try_download)
     if not path:
         raise FetchFailed("Could not download GeM PDF")
-    return {"files": [_upload_pdf(path, job.referenceNo, TENDER_DOCUMENT)], "bidStatus": None}
+    linked = download_linked(path, os.path.dirname(path))  # before the upload, which deletes the PDF
+    files = [_upload_pdf(path, job.referenceNo, TENDER_DOCUMENT)]
+    for p in linked:
+        try:
+            files.append(_upload_pdf(p, job.referenceNo, LINKED_DOCUMENT))
+        except Exception as e:  # a bonus, like the bid status: never fail the bid PDF for it
+            logger.warning("%s: linked document not stored: %s", job.referenceNo, e)
+    return {"files": files, "bidStatus": None}
 
 
 def fetch_ra(job) -> dict:
