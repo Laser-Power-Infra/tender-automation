@@ -26,7 +26,7 @@ CATEGORY_CONFIG = {
                 "Covered Conductor", "MVCC",
                 "RMU", "SCADA", "Compact Substations",
                 "HTLS Conductors", "SITC",
-                "Supply, Installation, Testing & Commissioning",
+                "Supply, Installation, Testing and Commissioning",
             ]
         },
 
@@ -103,14 +103,14 @@ CATEGORY_CONFIG = {
                 "Minor Canal",
                 "Construction of Distribution System",
                 "Rising Main",
-                "DI", "MS", "HDPE Pipeline",
+                "DI Pipe", "MS Pipe", "HDPE Pipeline",  # NIC search needs 3+ letters: "DI" / "MS" alone were refused
                 "Elevated Service Reservoir (ESR)",
                 "Pump House",
                 "Gravity Pipe Line System",
                 "Command Area Development",
                 "Raw Water", "Clear Water",
                 "Retrofitting of Pipes Water Supply",
-                "Survey, Investigation, Design & Construction of Piped Water Supply",
+                "Survey, Investigation, Design and Construction of Piped Water Supply",
                 "RWSS", "PH (Public Health)", "WATCO",
                 "Irrigation", "Jal Jeevan Mission (JJM)", "AMRUT 2.0",
             ]
@@ -134,7 +134,7 @@ CATEGORY_CONFIG = {
                 "Railway Bridge", "ROB", "RUB", "Flyover",
                 "Railway Siding", "Private Siding", "Industrial Siding",
                 "Metro Rail", "Metro", "MRTS", "RRTS",
-                "Signalling and Telecommunication (S&T)",
+                "Signalling and Telecommunication",  # no "&": NIC search allows only - _ , . # / @
                 "Railway Station", "Coaching Depot", "Railway Building",
                 "Design, Supply, Erection, Testing and Commissioning of Railway Electrification",
                 "OPGW (Optical Ground Wire) on Railway",
