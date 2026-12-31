@@ -675,7 +675,7 @@ def _scrape_group(portal, group, seen, seen_lock, headless, extract_and_upload, 
             context = browser.new_context()
             page = context.new_page()
             try:  # one check per group, so a dead portal doesn't cost a timeout per keyword
-                page.goto(portal)
+                page.goto(urljoin(portal, "/"))  # the site itself: an old ".../nicgep/app" address is now the login page
                 page.wait_for_selector("#SearchDescription, #app", state="attached", timeout=30_000)
                 new_ui = not page.locator("#SearchDescription").count()  # the new format is an empty page with #app
                 list_url = urljoin(portal, V2_LIST)

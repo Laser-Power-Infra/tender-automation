@@ -38,7 +38,7 @@ def _download(ref: str, portal: str, headless: bool) -> str | None:
             context = browser.new_context()
             page = context.new_page()
             try:
-                page.goto(portal)
+                page.goto(urljoin(portal, "/"))  # the site itself: an old ".../nicgep/app" address is now the login page
                 page.wait_for_selector("#SearchDescription, #app", state="attached", timeout=30_000)
                 if not page.locator("#SearchDescription").count():  # new format: an empty page with #app
                     return _v2_download(page, ref, portal)

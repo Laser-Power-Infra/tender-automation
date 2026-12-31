@@ -237,7 +237,7 @@ def scrape_untitled(portal: str, headless: bool = False, on_org=None, days: int 
             context = browser.new_context()
             page = context.new_page()
             try:
-                page.goto(portal)
+                page.goto(urljoin(portal, "/"))  # the site itself: an old ".../nicgep/app" address is now the login page
                 page.wait_for_selector("#SearchDescription, #app", state="attached", timeout=30_000)
                 new_ui = not page.locator("#SearchDescription").count()  # the new format is an empty page with #app
                 if not new_ui:
